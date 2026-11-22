@@ -176,16 +176,23 @@ function GalaxyMap({ model }) {
   const flowRef = useRef(null);
   const canvasRef = useRef(null);
   const keyboardSelectedId = selectedChildId ?? focusId;
+  const focusDirection = model.topics.get(focusId).direction;
   const navigation = useMemo(() => branchNavigation(model, focusId), [model, focusId]);
   const { parentId } = navigation;
   const graph = useMemo(() => projectMap(model, focusId, links), [model, focusId, links]);
 
   useLayoutEffect(() => {
     const flow = flowRef.current;
-    if (!flow) return;
-    if (view.viewport) void flow.setViewport(view.viewport);
-    else void flow.setCenter(0, 0, { zoom: 1 });
-  }, [view]);
+    const canvas = canvasRef.current;
+    if (!flow || !canvas) return;
+    if (view.viewport) {
+      void flow.setViewport(view.viewport);
+      return;
+    }
+    const x = (focusDirection?.x ?? 0) * Math.min(canvas.clientWidth * 0.18, 240);
+    const y = (focusDirection?.y ?? 0) * Math.min(canvas.clientHeight * 0.18, 160);
+    void flow.setCenter(x, y, { zoom: 1 });
+  }, [view, focusDirection]);
 
   function onInit(flow) {
     flowRef.current = flow;

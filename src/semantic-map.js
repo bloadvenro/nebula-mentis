@@ -126,23 +126,56 @@ export function branchKeyAction(navigation, selectedId, key) {
   return child ? { id: child.id, open: false } : null;
 }
 
-function placeExternalEndpoints(nodes, direction) {
-  const horizontal = Math.abs(direction.x) >= Math.abs(direction.y);
-  const side = -Math.sign(horizontal ? direction.x : direction.y);
+function placeExternalEndpoints(nodes, model, focus, visibleNodes) {
+  const parentId = focus.ancestors.at(-1);
+  const siblings = model.topics.get(parentId).node.children;
+  const siblingPositions = new Map(siblings.map(({ id }, index) => [id, index]));
+  const focusIndex = siblingPositions.get(focus.node.id);
+  const across = acrossBranch(focus.direction);
+  const directions = {
+    previous: opposite(across),
+    next: across,
+    parent: opposite(focus.direction),
+  };
+  const bounds = { left: 0, right: 0, top: 0, bottom: 0 };
+  for (const { position, width, height, data } of visibleNodes.values()) {
+    const halfWidth = Math.max(width / 2, data.offset ? Math.abs(data.offset.x) + GROUP_RADIUS : 0);
+    const halfHeight = Math.max(height / 2, data.offset ? Math.abs(data.offset.y) + GROUP_RADIUS : 0);
+    bounds.left = Math.min(bounds.left, position.x - halfWidth);
+    bounds.right = Math.max(bounds.right, position.x + halfWidth);
+    bounds.top = Math.min(bounds.top, position.y - halfHeight);
+    bounds.bottom = Math.max(bounds.bottom, position.y + halfHeight);
+  }
+  const placed = [];
   const width = 224;
   const height = 44;
-  return nodes.map((node, index) => {
-    let position;
-    if (horizontal) {
-      const level = Math.floor(index / 2);
-      position = { x: side * 340, y: (index % 2 ? -1 : 1) * (92 + level * 60) };
-    } else {
-      const row = Math.floor(index / 3);
-      const rowSize = Math.min(3, nodes.length - row * 3);
-      position = { x: (index % 3 - (rowSize - 1) / 2) * 240, y: side * (176 + row * 60) };
+  const gap = 96;
+  for (const node of nodes) {
+    const remote = model.topics.get(node.data.topicId);
+    const siblingId = remote.ancestors[focus.ancestors.length] ?? remote.node.id;
+    const siblingIndex = siblingPositions.get(siblingId);
+    let side = 'parent';
+    if (siblingIndex !== undefined) side = siblingIndex < focusIndex ? 'previous' : 'next';
+
+    const direction = directions[side];
+    const horizontal = Math.abs(direction.x) >= Math.abs(direction.y);
+    const local = visibleNodes.get(node.localId);
+    const above = direction.y ? direction.y < 0 : local.position.y <= (bounds.top + bounds.bottom) / 2;
+    const verticalSide = above ? -1 : 1;
+    const position = {
+      x: horizontal
+        ? (direction.x < 0 ? bounds.left - width / 2 - 32 : bounds.right + width / 2 + 32)
+        : local.position.x + (local.data.offset?.x ?? 0) + (Math.sign(focus.direction.x) || 1) * 48,
+      y: (above ? bounds.top : bounds.bottom) + verticalSide * (gap + height / 2),
+    };
+    while (placed.some(({ position: other }) =>
+      Math.abs(position.x - other.x) < width + 12 && Math.abs(position.y - other.y) < height + 12,
+    )) {
+      position.y += verticalSide * (height + 16);
     }
-    return { ...node, position, width, height };
-  });
+    placed.push({ id: node.id, type: 'external', data: node.data, position, width, height });
+  }
+  return placed;
 }
 
 export function projectMap(model, focusId, extraLinks) {
@@ -152,12 +185,12 @@ export function projectMap(model, focusId, extraLinks) {
   const internalLinks = new Map();
   const external = new Map();
   let nextExternalId = 0;
-  function externalEndpoint(topicId) {
+  function externalEndpoint(topicId, localId) {
     if (!external.has(topicId)) {
       let id;
       do id = `external:${nextExternalId++}`;
       while (model.topics.has(id));
-      external.set(topicId, { id, type: 'external', data: { topicId } });
+      external.set(topicId, { id, data: { topicId }, localId });
     }
     return external.get(topicId).id;
   }
@@ -173,8 +206,8 @@ export function projectMap(model, focusId, extraLinks) {
       return [];
     }
     return [{
-      from: source ?? externalEndpoint(from),
-      to: target ?? externalEndpoint(to),
+      from: source ?? externalEndpoint(from, target),
+      to: target ?? externalEndpoint(to, source),
       label,
       id: `semantic:${index}`,
       actualFrom: from,
@@ -210,7 +243,7 @@ export function projectMap(model, focusId, extraLinks) {
     visibleNodes.set(node.id, sizedNode);
     return sizedNode;
   });
-  if (external.size) graph.nodes.push(...placeExternalEndpoints([...external.values()], focus.direction));
+  if (external.size) graph.nodes.push(...placeExternalEndpoints([...external.values()], model, focus, visibleNodes));
   const boxesById = new Map(graph.nodes.map((node) => [
     node.id,
     {
