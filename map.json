@@ -1,0 +1,121 @@
+{
+  "root": {
+    "id": "root",
+    "text": "Галактика Аврора",
+    "children": [
+      {
+        "id": "orion",
+        "text": "Сектор Орион",
+        "children": [
+          {
+            "id": "vega",
+            "text": "Система Вега",
+            "children": [
+              {
+                "id": "vega-beacon",
+                "text": "Станция Маяк"
+              },
+              {
+                "id": "vega-serein",
+                "text": "Планета Серен"
+              }
+            ]
+          },
+          {
+            "id": "rigel",
+            "text": "Система Ригель"
+          }
+        ]
+      },
+      {
+        "id": "lyra",
+        "text": "Сектор Лира",
+        "children": [
+          {
+            "id": "altair",
+            "text": "Система Альтаир",
+            "children": [
+              {
+                "id": "altair-ice",
+                "text": "Спутник Иней"
+              },
+              {
+                "id": "altair-dawn",
+                "text": "Станция Рассвет"
+              }
+            ]
+          },
+          {
+            "id": "deneb",
+            "text": "Система Денеб"
+          }
+        ]
+      },
+      {
+        "id": "cygnus",
+        "text": "Сектор Лебедь",
+        "children": [
+          {
+            "id": "albireo",
+            "text": "Система Альбирео",
+            "children": [
+              {
+                "id": "albireo-ember",
+                "text": "Планета Искра"
+              },
+              {
+                "id": "albireo-prism",
+                "text": "Станция Призма"
+              }
+            ]
+          },
+          {
+            "id": "sadr",
+            "text": "Система Садр"
+          }
+        ]
+      },
+      {
+        "id": "draco",
+        "text": "Сектор Дракон",
+        "children": [
+          {
+            "id": "thuban",
+            "text": "Система Тубан",
+            "children": [
+              {
+                "id": "thuban-shadow",
+                "text": "Планета Тень"
+              },
+              {
+                "id": "thuban-anchor",
+                "text": "Станция Якорь"
+              }
+            ]
+          },
+          {
+            "id": "eltanin",
+            "text": "Система Эльтанин"
+          }
+        ]
+      }
+    ]
+  },
+  "links": [
+    {
+      "from": "lyra",
+      "to": "vega-beacon",
+      "label": "держит связь"
+    },
+    {
+      "from": "vega-beacon",
+      "to": "vega-serein",
+      "label": "наблюдает"
+    },
+    {
+      "from": "sadr",
+      "to": "eltanin",
+      "label": "обменивается данными"
+    }
+  ]
+}

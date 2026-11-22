@@ -1,0 +1,69 @@
+{
+  "root": {
+    "id": "root",
+    "text": "Агентная разработка",
+    "children": [
+      {
+        "id": "instructions",
+        "text": "Инструкции",
+        "children": [
+          {
+            "id": "rules",
+            "text": "Правила",
+            "children": [
+              {
+                "id": "external-authority",
+                "text": "Полномочия во внешних системах"
+              },
+              {
+                "id": "pr-description-publication",
+                "text": "Публикация описаний PR/MR"
+              },
+              {
+                "id": "branches-and-integration",
+                "text": "Работа с ветками и интеграция"
+              },
+              {
+                "id": "git-isolation-and-context",
+                "text": "Изоляция работы и проверка контекста Git"
+              },
+              {
+                "id": "evidence-requirements",
+                "text": "Доказательность выводов"
+              }
+            ]
+          },
+          {
+            "id": "skills",
+            "text": "Навыки"
+          }
+        ]
+      },
+      {
+        "id": "agentic-systems",
+        "text": "Агентные системы",
+        "children": [
+          {
+            "id": "codex",
+            "text": "Codex"
+          },
+          {
+            "id": "claude",
+            "text": "Claude"
+          },
+          {
+            "id": "opencode",
+            "text": "OpenCode"
+          }
+        ]
+      }
+    ]
+  },
+  "links": [
+    {
+      "from": "agentic-systems",
+      "to": "instructions",
+      "label": "читает"
+    }
+  ]
+}
