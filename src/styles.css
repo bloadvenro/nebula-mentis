@@ -14,6 +14,89 @@ main {
   height: 100dvh;
 }
 
+.zoom-controls,
+.edge-navigation {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.zoom-controls button,
+.edge-navigation button {
+  padding: 4px 7px;
+  border: 1px solid #000;
+  background: #fff;
+  color: inherit;
+  font: 12px system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.hierarchy-link {
+  cursor: pointer;
+}
+
+.branch-arrow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  fill: none;
+  stroke: #000;
+  pointer-events: none;
+}
+
+.branch-name {
+  position: absolute;
+  width: max-content;
+  max-width: 240px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: 16px/1.25 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.branch-name:hover {
+  text-decoration: underline;
+}
+
+.external-endpoint,
+.external-name {
+  width: 100%;
+  height: 100%;
+}
+
+.external-name {
+  display: grid;
+  align-content: center;
+  padding: 2px 8px;
+  border: 0;
+  background: #fff;
+  color: inherit;
+  font: 14px/1.25 system-ui, sans-serif;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.external-name span,
+.external-name small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.external-name span {
+  text-decoration: underline;
+}
+
+.external-name small {
+  color: #595959;
+  font-size: 11px;
+}
+
 .zoom-readout {
   padding: 4px 7px;
   border: 1px solid #000;
@@ -66,13 +149,18 @@ main {
   background: #fff;
 }
 
+.topic-keyboard-selected {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
 .topic-number {
   position: absolute;
-  top: 2px;
-  right: 4px;
-  font-size: 11px;
+  top: calc(2px * var(--topic-scale));
+  right: calc(4px * var(--topic-scale));
+  font-size: calc(11px * var(--topic-scale));
   font-weight: 400;
-  line-height: 11px;
+  line-height: 1;
   pointer-events: none;
 }
 
@@ -131,12 +219,13 @@ main {
 
 .topic-internal {
   position: absolute;
-  right: 4px;
-  bottom: 2px;
-  font-size: 11px;
+  right: calc(4px * var(--topic-scale));
+  bottom: calc(2px * var(--topic-scale));
+  font-size: calc(11px * var(--topic-scale));
 }
 
-.topic .topic-handle {
+.topic .topic-handle,
+.external-endpoint .topic-handle {
   top: 50%;
   right: auto;
   bottom: auto;

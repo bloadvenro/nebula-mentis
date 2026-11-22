@@ -110,12 +110,16 @@ const branchDirections = [
 const branchGap = 24;
 const baseRun = 160;
 
-function measureFan(node, acrossSize) {
-  const children = (node.children ?? []).map((child) => measureFan(child, acrossSize));
+export function acrossBranch({ x, y }) {
+  return { x: Math.abs(y), y: x * y > 0 ? -Math.abs(x) : Math.abs(x) };
+}
+
+function measureFan(node, acrossSize, alongSize, compact = false) {
+  const children = (node.children ?? []).map((child) => measureFan(child, acrossSize, alongSize));
   const halfSize = acrossSize / 2;
   if (children.length < 2) {
     return {
-      node, children, offsets: [0], run: baseRun,
+      node, children, offsets: [0], distance: alongSize + baseRun,
       min: children[0]?.min ?? -halfSize,
       max: children[0]?.max ?? halfSize,
     };
@@ -135,26 +139,30 @@ function measureFan(node, acrossSize) {
   let low = 0;
   let step = Math.PI / 6 / middle;
   const run = Math.max(baseRun, requiredRun(step));
+  const distance = compact ? (alongSize + run) / 2 : alongSize + run;
+  const offsetRun = compact ? distance : run;
+  if (compact) step *= 2;
   // Find the narrowest evenly spaced fan that fits the children's subtrees.
   for (let iteration = 0; iteration < 32; iteration += 1) {
     const candidate = (low + step) / 2;
-    if (requiredRun(candidate) > run) low = candidate;
+    if (requiredRun(candidate) > offsetRun) low = candidate;
     else step = candidate;
   }
-  const offsets = children.map((_, index) => run * Math.tan((index - middle) * step));
+  const offsets = children.map((_, index) => offsetRun * Math.tan((index - middle) * step));
   return {
-    node, children, offsets, run,
+    node, children, offsets, distance,
     min: Math.min(-halfSize, offsets[0] + children[0].min),
     max: Math.max(halfSize, offsets.at(-1) + children.at(-1).max),
   };
 }
 
-function placeDirectionalBranches(root) {
-  const positions = new Map([[root, { x: 0, y: 0 }]]);
+function placeDirectionalBranches(root, focusDirection) {
+  const positions = new Map(focusDirection ? [] : [[root, { x: 0, y: 0 }]]);
   const directions = new Map();
-  (root.children ?? []).forEach((branch, index) => {
-    const direction = branchDirections[index];
-    const acrossAxis = { x: Math.abs(direction.y), y: direction.x * direction.y > 0 ? -Math.abs(direction.x) : Math.abs(direction.x) };
+  const branches = focusDirection ? [root] : (root.children ?? []);
+  branches.forEach((branch, index) => {
+    const direction = focusDirection ?? branchDirections[index];
+    const acrossAxis = acrossBranch(direction);
     const alongSize = Math.abs(direction.x) * NODE_WIDTH + Math.abs(direction.y) * NODE_HEIGHT;
     const acrossSize = Math.abs(direction.y) * NODE_WIDTH + Math.abs(direction.x) * NODE_HEIGHT;
     const entries = [];
@@ -165,10 +173,11 @@ function placeDirectionalBranches(root) {
         y: along * direction.y + across * acrossAxis.y,
       });
       fan.children.forEach((child, childIndex) =>
-        collect(child, along + alongSize + fan.run, across + fan.offsets[childIndex]),
+        collect(child, along + fan.distance, across + fan.offsets[childIndex]),
       );
     }
-    collect(measureFan(branch, acrossSize), alongSize + baseRun, 0);
+    const compact = focusDirection?.x === 0;
+    collect(measureFan(branch, acrossSize, alongSize, compact), focusDirection ? 0 : alongSize + baseRun, 0);
 
     // Move the whole branch along its axis until its boxes clear earlier branches.
     let shift = 0;
@@ -192,7 +201,18 @@ function placeDirectionalBranches(root) {
   return { positions, directions };
 }
 
-export function buildMap(definition) {
+export function crossLinkEdge({ id, from, to, label }) {
+  return {
+    id,
+    source: from,
+    target: to,
+    type: 'crossLink',
+    markerEnd: { type: 'arrowclosed', color: '#000', width: 18, height: 18 },
+    label,
+  };
+}
+
+export function buildMap(definition, focusDirection) {
   if (!definition?.root || !Array.isArray(definition.links ?? [])) {
     throw new Error('В map.json нужен корневой узел и массив дополнительных связей.');
   }
@@ -213,8 +233,8 @@ export function buildMap(definition) {
   });
 
   let layout;
-  if ((root.children?.length ?? 0) <= branchDirections.length) {
-    layout = placeDirectionalBranches(root);
+  if (focusDirection || (root.children?.length ?? 0) <= branchDirections.length) {
+    layout = placeDirectionalBranches(root, focusDirection);
   } else {
     tree()
       .size([fullTurn, 1])
@@ -245,7 +265,7 @@ export function buildMap(definition) {
       source: layout.positions.get(source),
       target: layout.positions.get(target),
       direction: layout.directions.get(target),
-      fromRoot: source === root,
+      fromRoot: source === root && !focusDirection,
     },
   }));
 
@@ -260,12 +280,7 @@ export function buildMap(definition) {
       throw new Error(`Подпись связи №${index + 1} должна быть строкой.`);
     }
     return {
-      id: `extra:${index}`,
-      source: from,
-      target: to,
-      type: 'crossLink',
-      markerEnd: { type: 'arrowclosed', color: '#000', width: 18, height: 18 },
-      label: link.label,
+      ...crossLinkEdge({ id: `extra:${index}`, from, to, label: link.label }),
       data: { source: positions.get(from), target: positions.get(to) },
     };
   });

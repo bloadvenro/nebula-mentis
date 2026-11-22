@@ -1,14 +1,19 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BaseEdge, Handle, Panel, Position, ReactFlow, useViewport } from '@xyflow/react';
+import { BaseEdge, Handle, Panel, Position, ReactFlow, useViewport, ViewportPortal } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import definition from '../map.json';
-import { createSemanticMap, GROUP_RADIUS, projectMap, zoomTarget } from './semantic-map.js';
+import { routeCrossLink } from './cross-link.js';
+import {
+  branchKeyAction, branchNavigation, createSemanticMap, GROUP_RADIUS, projectMap,
+} from './semantic-map.js';
+import { createStressDefinition } from './stress-map.js';
 import './styles.css';
 
 function Topic({ data }) {
   return (
-    <div className="topic" style={{ '--topic-scale': data.scale }}>
+    <div className={data.keyboardSelected ? 'topic topic-keyboard-selected' : 'topic'}
+      style={{ '--topic-scale': data.scale }}>
       <Handle className="topic-handle" type="target" position={Position.Left} />
       <span className="topic-number">{data.number}</span>
       {data.choose ? (
@@ -27,7 +32,7 @@ function Topic({ data }) {
       )}
       {data.hiddenCount > 0 && (
         <button type="button" className="topic-count nodrag nopan"
-          aria-label={`Раскрыть «${data.text}» · скрыто узлов: ${data.hiddenCount}`}
+          aria-label={`Открыть ветвь «${data.text}» · скрыто узлов: ${data.hiddenCount}`}
           style={{
             left: `calc(50% + ${data.offset.x}px)`,
             top: `calc(50% + ${data.offset.y}px)`,
@@ -43,6 +48,21 @@ function Topic({ data }) {
           ↔{data.internalCount}
         </span>
       )}
+      <Handle className="topic-handle" type="source" position={Position.Right} />
+    </div>
+  );
+}
+
+function ExternalEndpoint({ data }) {
+  return (
+    <div className="external-endpoint">
+      <Handle className="topic-handle" type="target" position={Position.Left} />
+      <button type="button" className="external-name nodrag nopan"
+        aria-label={`Перейти по связи к узлу «${data.text}»`}
+        title={data.path ? `${data.path} › ${data.text}` : data.text} onClick={data.open}>
+        <span>{data.text}</span>
+        {data.path && <small>{data.path}</small>}
+      </button>
       <Handle className="topic-handle" type="source" position={Position.Right} />
     </div>
   );
@@ -67,166 +87,196 @@ function HierarchyEdge({ id, data }) {
   const end = direction && !diagonal
     ? { x: target.x - direction.x * target.width / 2, y: target.y - direction.y * target.height / 2 }
     : facingPort(target, source);
-  return <BaseEdge id={id} path={`M ${start.x} ${start.y} L ${end.x} ${end.y}`} />;
+  return (
+    <g className="hierarchy-link">
+      <title>Переход к родителю или потомку</title>
+      <BaseEdge id={id} path={`M ${start.x} ${start.y} L ${end.x} ${end.y}`} />
+    </g>
+  );
 }
 
-function splitCubic(start, first, second, end, t) {
-  const mix = (a, b) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
-  const left = mix(start, first);
-  const middle = mix(first, second);
-  const right = mix(second, end);
-  const before = mix(left, middle);
-  const after = mix(middle, right);
-  const split = mix(before, after);
-  const point = ({ x, y }) => `${x} ${y}`;
-  return `M ${point(start)} C ${point(left)} ${point(before)} ${point(split)} C ${point(after)} ${point(right)} ${point(end)}`;
-}
+const relationshipLabelStyle = { fill: '#000', fontSize: 14, fontFamily: 'system-ui, sans-serif' };
+const labelContext = document.createElement('canvas').getContext('2d');
+if (labelContext) labelContext.font = `14px ${relationshipLabelStyle.fontFamily}`;
 
 function CrossLink({ id, data, label, markerEnd, source, target }) {
-  const sourceX = data.source.x + (data.fromGroup?.x ?? 0);
-  const sourceY = data.source.y + (data.fromGroup?.y ?? 0);
-  const targetX = data.target.x + (data.toGroup?.x ?? 0);
-  const targetY = data.target.y + (data.toGroup?.y ?? 0);
-  const sourceAngle = Math.atan2(sourceY, sourceX);
-  const targetAngle = Math.atan2(targetY, targetX);
-  const angleDifference = targetAngle - sourceAngle;
-  const turn = Math.atan2(Math.sin(angleDifference), Math.cos(angleDifference));
-  const side = Math.sin(sourceAngle + turn / 2) > 0 ? 1 : -1;
-  const sourcePortY = sourceY + side * (data.fromGroup ? GROUP_RADIUS : data.source.height / 2);
-  const targetPortY = targetY + side * (data.toGroup ? GROUP_RADIUS : data.target.height / 2);
-
-  const horizontalSpan = Math.abs(targetX - sourceX);
-  const rise = side * Math.max(80, horizontalSpan * 0.6);
-  const bend = Math.max(0, 120 - horizontalSpan);
-  const inward = (targetX - sourceX) * 0.2;
-  // The label sits at t = 0.5, so place the arrow just after it.
-  const arrowPosition = 0.58;
-  const path = splitCubic(
-    { x: sourceX, y: sourcePortY },
-    { x: sourceX + bend + inward, y: sourcePortY + rise },
-    { x: targetX + bend - inward, y: targetPortY + rise },
-    { x: targetX, y: targetPortY },
-    arrowPosition,
-  );
-
-  // At t = 0.5 the cubic endpoints have weight 1/8 and the control points 3/8.
-  const labelX = (sourceX + targetX) / 2 + 0.75 * bend;
-  const labelY = (sourcePortY + targetPortY) / 2 + 0.75 * rise;
+  const labelWidth = label ? (labelContext?.measureText(label).width ?? label.length * 8) : 0;
+  const route = useMemo(() => routeCrossLink(data, labelWidth, GROUP_RADIUS), [data, labelWidth]);
 
   return (
     <g data-link-from={data.actualFrom} data-link-to={data.actualTo}
       data-visible-from={source} data-visible-to={target}>
       <BaseEdge
         id={id}
-        path={path}
+        path={route.path}
         markerMid={markerEnd}
         strokeDasharray="5 4"
         label={label}
-        labelX={labelX}
-        labelY={labelY}
+        labelX={route.label.x}
+        labelY={route.label.y}
         labelBgStyle={{ fill: '#fff' }}
-        labelStyle={{ fill: '#000', fontSize: 14 }}
+        labelStyle={relationshipLabelStyle}
       />
     </g>
   );
 }
 
-const nodeTypes = { topic: Topic };
+const nodeTypes = { topic: Topic, external: ExternalEndpoint };
 const edgeTypes = { hierarchy: HierarchyEdge, crossLink: CrossLink };
 const nodeOrigin = [0.5, 0.5];
-const sectorRevealZoom = 0.95;
+const arrowSymbols = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' };
 
-function ZoomReadout() {
+function BranchArrow({ root, direction: { x, y }, shortcut, title, onNavigate }) {
+  const distanceToBorder = Math.min(root.width / 2 / Math.abs(x), root.height / 2 / Math.abs(y));
+  const startX = root.position.x + x * distanceToBorder;
+  const startY = root.position.y + y * distanceToBorder;
+  const angle = Math.atan2(y, x) * 180 / Math.PI;
+  const horizontal = Math.abs(x) >= Math.abs(y);
+
+  return (
+    <>
+      <svg className="branch-arrow" width="1" height="1" aria-hidden="true">
+        <path transform={`translate(${startX} ${startY}) rotate(${angle})`}
+          d="M 0 0 H 64 M 57 -4 L 64 0 L 57 4" />
+      </svg>
+      <button type="button" className="branch-name nodrag nopan" onClick={onNavigate}
+        aria-keyshortcuts={shortcut} title={`${title || 'Без названия'} · ${arrowSymbols[shortcut]}`}
+        style={{
+          left: startX + x * 76,
+          top: startY + y * 76,
+          translate: `${horizontal ? (x < 0 ? '-100%' : '0') : '-50%'} ${horizontal ? '-50%' : (y < 0 ? '-100%' : '0')}`,
+        }}>
+        {title || 'Без названия'}
+      </button>
+    </>
+  );
+}
+
+function ZoomControls({ onCenter, onParent, onLinkBack }) {
   const { zoom } = useViewport();
   return (
-    <Panel position="top-right" className="zoom-readout" aria-label="Масштаб">
-      {zoom.toFixed(2)}×
+    <Panel position="top-right" className="zoom-controls" aria-label="Навигация по карте">
+      {onLinkBack && <button type="button" onClick={onLinkBack}>Назад по связи</button>}
+      {onParent && <button type="button" onClick={onParent}>На уровень выше</button>}
+      <button type="button" onClick={onCenter}>К корню</button>
+      <span className="zoom-readout" aria-label="Масштаб">{zoom.toFixed(2)}×</span>
     </Panel>
   );
 }
 
 function GalaxyMap({ model }) {
-  const [levels, setLevels] = useState([]);
+  const [view, setView] = useState({ id: model.root.id });
+  const [linkHistory, setLinkHistory] = useState([]);
+  const focusId = view.id;
+  const [selectedChildId, setSelectedChildId] = useState(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState(null);
   const [links, setLinks] = useState([]);
   const [titles, setTitles] = useState({});
   const [draft, setDraft] = useState(null);
   const flowRef = useRef(null);
-  const lastViewport = useRef(null);
-  const zoomIntent = useRef(null);
-  const anchor = useRef(null);
-  const graph = useMemo(() => projectMap(model, levels, links), [model, levels, links]);
-
-  function changeLevels(next, node, viewport) {
-    if (node && viewport) anchor.current = { id: node.id, position: node.position, viewport };
-    setLevels(next);
-  }
+  const canvasRef = useRef(null);
+  const keyboardSelectedId = selectedChildId ?? focusId;
+  const navigation = useMemo(() => branchNavigation(model, focusId), [model, focusId]);
+  const { parentId } = navigation;
+  const graph = useMemo(() => projectMap(model, focusId, links), [model, focusId, links]);
 
   useLayoutEffect(() => {
-    const previous = anchor.current;
-    anchor.current = null;
-    if (!previous || !flowRef.current) return;
-    const node = graph.nodes.find(({ id }) => id === previous.id);
-    if (!node) return;
-    const { position, viewport } = previous;
-    const next = {
-      x: viewport.x + (position.x - node.position.x) * viewport.zoom,
-      y: viewport.y + (position.y - node.position.y) * viewport.zoom,
-      zoom: viewport.zoom,
-    };
-    void flowRef.current.setViewport(next);
-  }, [graph]);
-
-  function expand(node, viewport) {
-    const ancestors = model.topics.get(node.id).ancestors.slice(1);
-    const parentLevels = levels.filter(({ id }) => ancestors.includes(id));
-    const zoom = node.data.depth === 1 ? Math.min(viewport.zoom, sectorRevealZoom) : viewport.zoom;
-    changeLevels([...parentLevels, { id: node.id, zoom }], node, viewport);
-  }
-
-  function onMoveEnd(event, viewport) {
-    const previous = lastViewport.current;
-    lastViewport.current = viewport;
-    if (!event || !previous || Math.abs(viewport.zoom - previous.zoom) < 0.00001) return;
-
-    const closer = viewport.zoom > previous.zoom;
-    if (zoomIntent.current?.closer !== closer) {
-      zoomIntent.current = { closer, zoom: previous.zoom };
-    }
-    if (closer) {
-      const target = zoomTarget(graph.nodes, previous, viewport);
-      if (!target) return;
-      const threshold = target.data.depth === 1 ? sectorRevealZoom : zoomIntent.current.zoom * 1.15;
-      if (viewport.zoom < threshold) return;
-      zoomIntent.current = null;
-      expand(target, viewport);
-      return;
-    }
-    if (viewport.zoom > zoomIntent.current.zoom * 0.88) return;
-    const firstClosed = levels.findIndex(({ zoom }) => viewport.zoom <= zoom * 0.88);
-    if (firstClosed === -1) return;
-    const node = graph.nodes.find(({ id }) => id === levels[firstClosed].id);
-    zoomIntent.current = null;
-    changeLevels(levels.slice(0, firstClosed), node, viewport);
-  }
+    const flow = flowRef.current;
+    if (!flow) return;
+    if (view.viewport) void flow.setViewport(view.viewport);
+    else void flow.setCenter(0, 0, { zoom: 1 });
+  }, [view]);
 
   function onInit(flow) {
     flowRef.current = flow;
-    void flow.fitView({ maxZoom: 1, padding: '56px' }).then(() => {
-      lastViewport.current = flow.getViewport();
-    });
+    void flow.setCenter(0, 0, { zoom: 1 });
   }
 
-  const title = (id) => Object.hasOwn(titles, id) ? titles[id] : model.topics.get(id).text;
+  function centerAt({ x, y }) {
+    const flow = flowRef.current;
+    if (!flow) return;
+    setSelectedEdgeId(null);
+    void flow.setCenter(x, y, { zoom: flow.getViewport().zoom });
+  }
+
+  const openBranch = useCallback((id) => {
+    setSelectedEdgeId(null);
+    setSelectedChildId(null);
+    setView((current) => current.id === id ? current : { id });
+  }, []);
+
+  function followLink(id) {
+    const previousView = { id: focusId, viewport: flowRef.current?.getViewport(), selectedChildId };
+    setLinkHistory((history) => [...history, previousView]);
+    openBranch(id);
+  }
+
+  function goBackByLink() {
+    const previousView = linkHistory.at(-1);
+    if (!previousView) return;
+    setLinkHistory((history) => history.slice(0, -1));
+    setSelectedEdgeId(null);
+    setSelectedChildId(previousView.selectedChildId);
+    setView({ id: previousView.id, viewport: previousView.viewport });
+  }
+
+  useEffect(() => {
+    function onKeyDown(event) {
+      if (event.defaultPrevented || event.isComposing || event.repeat ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const target = event.target;
+      if (target instanceof HTMLElement &&
+        (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return;
+      const action = branchKeyAction(navigation, keyboardSelectedId, event.key);
+      if (!action) return;
+      event.preventDefault();
+      if (action.open) {
+        openBranch(action.id);
+        return;
+      }
+
+      setSelectedChildId(action.id === focusId ? null : action.id);
+      const node = graph.nodes.find(({ id }) => id === action.id);
+      const flow = flowRef.current;
+      const canvas = canvasRef.current;
+      if (!node || !flow || !canvas) return;
+
+      const { x, y, zoom } = flow.getViewport();
+      const centerX = node.position.x * zoom + x;
+      const centerY = node.position.y * zoom + y;
+      const halfWidth = node.width * zoom / 2 + 4;
+      const halfHeight = node.height * zoom / 2 + 4;
+      if (centerX - halfWidth < 0 || centerY - halfHeight < 0 ||
+        centerX + halfWidth > canvas.clientWidth || centerY + halfHeight > canvas.clientHeight) {
+        void flow.setCenter(node.position.x, node.position.y, { zoom });
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [navigation, keyboardSelectedId, focusId, graph.nodes, openBranch]);
+
+  const title = (id) => Object.hasOwn(titles, id) ? titles[id] : model.topics.get(id).node.text;
+  const goToParent = parentId === undefined ? undefined : () => openBranch(parentId);
+  const selectedEdge = graph.edges.find((edge) => edge.id === selectedEdgeId);
   const selecting = draft && !draft.to;
   const nodes = graph.nodes.map((node) => ({
     ...node,
-    data: {
+    // Edges can enter the viewport before either endpoint's hidden handles mount.
+    handles: [
+      { type: 'source', position: Position.Right, x: node.width / 2, y: node.height / 2 },
+      { type: 'target', position: Position.Left, x: node.width / 2, y: node.height / 2 },
+    ],
+    data: node.type === 'external' ? {
+      text: title(node.data.topicId) || 'Без названия',
+      path: model.topics.get(node.data.topicId).ancestors.map(title).join(' › '),
+      open: () => followLink(node.data.topicId),
+    } : {
       ...node.data,
       text: title(node.id),
+      keyboardSelected: node.id === keyboardSelectedId,
       rename: (text) => setTitles((current) => ({ ...current, [node.id]: text })),
-      expand: () => {
-        if (flowRef.current) expand(node, flowRef.current.getViewport());
-      },
+      expand: () => openBranch(node.id),
       choose: selecting ? () => setDraft((current) => current.from
         ? { ...current, to: node.id }
         : { ...current, from: node.id }) : null,
@@ -235,7 +285,7 @@ function GalaxyMap({ model }) {
   }));
 
   return (
-    <main aria-label="Майнд-карта">
+    <main ref={canvasRef} aria-label="Майнд-карта">
       <div className="map-tools" aria-label="Связи">
         {!draft ? (
           <button type="button" onClick={() => setDraft({ from: null, to: null, label: '' })}>
@@ -271,8 +321,11 @@ function GalaxyMap({ model }) {
         edgeTypes={edgeTypes}
         nodeOrigin={nodeOrigin}
         onInit={onInit}
-        onMoveEnd={onMoveEnd}
-        minZoom={0.02}
+        onEdgeClick={(_, edge) => {
+          if (edge.type === 'hierarchy') setSelectedEdgeId(edge.id);
+        }}
+        onPaneClick={() => setSelectedEdgeId(null)}
+        minZoom={0.5}
         maxZoom={32}
         panOnDrag
         zoomOnScroll
@@ -282,8 +335,28 @@ function GalaxyMap({ model }) {
         elementsSelectable={false}
         edgesFocusable={false}
         nodesFocusable={false}
+        onlyRenderVisibleElements
       >
-        <ZoomReadout />
+        <ZoomControls
+          onCenter={() => focusId === model.root.id ? centerAt({ x: 0, y: 0 }) : openBranch(model.root.id)}
+          onParent={goToParent}
+          onLinkBack={linkHistory.length ? goBackByLink : undefined}
+        />
+        <ViewportPortal>
+          {navigation.arrows.map(({ id, direction, key }) => (
+            <BranchArrow key={id} root={graph.nodes[0]} direction={direction} shortcut={key}
+              title={title(id)} onNavigate={() => openBranch(id)} />
+          ))}
+        </ViewportPortal>
+        {selectedEdge && (
+          <Panel position="bottom-center" className="edge-navigation" aria-label="Переход по связи">
+            <button type="button" title={title(selectedEdge.source)}
+              onClick={() => centerAt(selectedEdge.data.source)}>К родителю</button>
+            <button type="button" title={title(selectedEdge.target)}
+              onClick={() => centerAt(selectedEdge.data.target)}>К потомку</button>
+            <button type="button" onClick={() => setSelectedEdgeId(null)}>Закрыть</button>
+          </Panel>
+        )}
       </ReactFlow>
     </main>
   );
@@ -291,7 +364,8 @@ function GalaxyMap({ model }) {
 
 const app = createRoot(document.getElementById('app'));
 try {
-  app.render(<GalaxyMap model={createSemanticMap(definition)} />);
+  const isStressMap = new URLSearchParams(window.location.search).get('map') === 'stress';
+  app.render(<GalaxyMap model={createSemanticMap(isStressMap ? createStressDefinition() : definition)} />);
 } catch (error) {
   app.render(<p className="map-error" role="alert">{error.message}</p>);
 }
