@@ -317,21 +317,5 @@
       }
     ]
   },
-  "links": [
-    {
-      "from": "lyra",
-      "to": "vega-beacon",
-      "label": "держит связь"
-    },
-    {
-      "from": "vega-beacon",
-      "to": "vega-serein",
-      "label": "наблюдает"
-    },
-    {
-      "from": "sadr",
-      "to": "eltanin",
-      "label": "обменивается данными"
-    }
-  ]
+  "links": []
 }

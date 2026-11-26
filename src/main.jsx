@@ -1,35 +1,29 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BaseEdge, Handle, Panel, Position, ReactFlow, useViewport, ViewportPortal } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import definition from '../map.json';
 import { routeCrossLink } from './cross-link.js';
+import NodeNote, { noteStorageKey, restoreNoteTitles } from './node-note.jsx';
+import RelationshipPicker from './relationship-picker.jsx';
+import { readRelationshipEdits, saveRelationshipEdits } from './relationships.js';
+import { navigationKey } from './navigation-keys.js';
 import {
-  branchKeyAction, branchNavigation, createSemanticMap, GROUP_RADIUS, projectMap,
+  branchKeyAction, branchNavigation, createSemanticMap, GROUP_RADIUS, incidentCrossLinks, linkKeyAction, projectMap,
 } from './semantic-map.js';
 import { createStressDefinition } from './stress-map.js';
 import './styles.css';
 
 function Topic({ data }) {
   return (
-    <div className={data.keyboardSelected ? 'topic topic-keyboard-selected' : 'topic'}
+    <div className={`topic${data.keyboardSelected ? ' topic-keyboard-selected' : ''}${data.sourceSelected ? ' topic-link-source' : ''}`}
       style={{ '--topic-scale': data.scale }}>
       <Handle className="topic-handle" type="target" position={Position.Left} />
       <span className="topic-number">{data.number}</span>
-      {data.choose ? (
-        <button type="button" className="topic-select nodrag nopan" disabled={data.sourceSelected}
-          aria-label={`Выбрать «${data.text}»`} onClick={data.choose}>
-          {data.text}
-        </button>
-      ) : (
-        <textarea
-          className="topic-text nodrag nopan"
-          aria-label={`Тема «${data.text}»`}
-          rows={1}
-          value={data.text}
-          onChange={(event) => data.rename(event.target.value)}
-        />
-      )}
+      <button type="button" className="topic-title nodrag nopan" aria-pressed={data.keyboardSelected}
+        onFocus={data.select} onClick={data.select}>
+        {data.text}
+      </button>
       {data.hiddenCount > 0 && (
         <button type="button" className="topic-count nodrag nopan"
           aria-label={`Открыть ветвь «${data.text}» · скрыто узлов: ${data.hiddenCount}`}
@@ -96,15 +90,23 @@ function HierarchyEdge({ id, data }) {
 }
 
 const relationshipLabelStyle = { fill: '#000', fontSize: 14, fontFamily: 'system-ui, sans-serif' };
+const selectionColor = '#2563eb';
 const labelContext = document.createElement('canvas').getContext('2d');
 if (labelContext) labelContext.font = `14px ${relationshipLabelStyle.fontFamily}`;
 
-function CrossLink({ id, data, label, markerEnd, source, target }) {
+function crossLinkGeometry(data, label) {
   const labelWidth = label ? (labelContext?.measureText(label).width ?? label.length * 8) : 0;
-  const route = useMemo(() => routeCrossLink(data, labelWidth, GROUP_RADIUS), [data, labelWidth]);
+  return routeCrossLink(data, labelWidth, GROUP_RADIUS);
+}
+
+function CrossLink({ id, data, label, markerEnd, source, target }) {
+  const { keyboardSelected, geometry } = data;
+  const color = geometry.relationship?.color ?? (keyboardSelected ? selectionColor : '#000');
+  const route = useMemo(() => crossLinkGeometry(geometry, label), [geometry, label]);
 
   return (
-    <g data-link-from={data.actualFrom} data-link-to={data.actualTo}
+    <g className={keyboardSelected ? 'cross-link-keyboard-selected' : undefined}
+      data-link-from={geometry.actualFrom} data-link-to={geometry.actualTo}
       data-visible-from={source} data-visible-to={target}>
       <BaseEdge
         id={id}
@@ -115,7 +117,8 @@ function CrossLink({ id, data, label, markerEnd, source, target }) {
         labelX={route.label.x}
         labelY={route.label.y}
         labelBgStyle={{ fill: '#fff' }}
-        labelStyle={relationshipLabelStyle}
+        style={{ stroke: color, strokeWidth: keyboardSelected ? 2.5 : 1 }}
+        labelStyle={{ ...relationshipLabelStyle, fill: color }}
       />
     </g>
   );
@@ -152,13 +155,12 @@ function BranchArrow({ root, direction: { x, y }, shortcut, title, onNavigate })
   );
 }
 
-function ZoomControls({ onCenter, onParent, onLinkBack }) {
+function ZoomControls({ onParent, onLinkBack }) {
   const { zoom } = useViewport();
   return (
     <Panel position="top-right" className="zoom-controls" aria-label="Навигация по карте">
       {onLinkBack && <button type="button" onClick={onLinkBack}>Назад по связи</button>}
       {onParent && <button type="button" onClick={onParent}>На уровень выше</button>}
-      <button type="button" onClick={onCenter}>К корню</button>
       <span className="zoom-readout" aria-label="Масштаб">{zoom.toFixed(2)}×</span>
     </Panel>
   );
@@ -170,16 +172,26 @@ function GalaxyMap({ model }) {
   const focusId = view.id;
   const [selectedChildId, setSelectedChildId] = useState(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState(null);
+  const [keyboardLinkId, setKeyboardLinkId] = useState(null);
   const [links, setLinks] = useState([]);
-  const [titles, setTitles] = useState({});
+  const [relationshipEdits, setRelationshipEdits] = useState(() => readRelationshipEdits(model.root.id));
+  const [editingLink, setEditingLink] = useState(null);
+  const [noteTitles, setNoteTitles] = useState(() => restoreNoteTitles(model.root.id));
   const [draft, setDraft] = useState(null);
+  const [noteId, setNoteId] = useState(null);
+  const noteDrafts = useRef(new Map());
   const flowRef = useRef(null);
   const canvasRef = useRef(null);
   const keyboardSelectedId = selectedChildId ?? focusId;
   const focusDirection = model.topics.get(focusId).direction;
   const navigation = useMemo(() => branchNavigation(model, focusId), [model, focusId]);
   const { parentId } = navigation;
-  const graph = useMemo(() => projectMap(model, focusId, links), [model, focusId, links]);
+  const graph = useMemo(() => projectMap(model, focusId, links, relationshipEdits),
+    [model, focusId, links, relationshipEdits]);
+  const incidentLinks = useMemo(
+    () => incidentCrossLinks(graph.edges, keyboardSelectedId), [graph.edges, keyboardSelectedId],
+  );
+  const activeLink = incidentLinks.find(({ edge }) => edge.id === keyboardLinkId);
 
   useLayoutEffect(() => {
     const flow = flowRef.current;
@@ -208,14 +220,16 @@ function GalaxyMap({ model }) {
 
   const openBranch = useCallback((id) => {
     setSelectedEdgeId(null);
+    setKeyboardLinkId(null);
     setSelectedChildId(null);
     setView((current) => current.id === id ? current : { id });
   }, []);
 
   function followLink(id) {
-    const previousView = { id: focusId, viewport: flowRef.current?.getViewport(), selectedChildId };
+    const previousView = { id: focusId, viewport: flowRef.current?.getViewport(), selectedChildId, keyboardLinkId };
     setLinkHistory((history) => [...history, previousView]);
     openBranch(id);
+    if (id === focusId) setView({ id });
   }
 
   function goBackByLink() {
@@ -224,49 +238,134 @@ function GalaxyMap({ model }) {
     setLinkHistory((history) => history.slice(0, -1));
     setSelectedEdgeId(null);
     setSelectedChildId(previousView.selectedChildId);
+    setKeyboardLinkId(previousView.keyboardLinkId);
     setView({ id: previousView.id, viewport: previousView.viewport });
   }
 
-  useEffect(() => {
-    function onKeyDown(event) {
-      if (event.defaultPrevented || event.isComposing || event.repeat ||
-        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      const target = event.target;
-      if (target instanceof HTMLElement &&
-        (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return;
-      const action = branchKeyAction(navigation, keyboardSelectedId, event.key);
+  function revealOnCanvas(position, width, height) {
+    const flow = flowRef.current;
+    const canvas = canvasRef.current;
+    if (!flow || !canvas) return;
+
+    const { x, y, zoom } = flow.getViewport();
+    const centerX = position.x * zoom + x;
+    const centerY = position.y * zoom + y;
+    const halfWidth = width * zoom / 2 + 4;
+    const halfHeight = height * zoom / 2 + 4;
+    if (centerX - halfWidth < 0 || centerY - halfHeight < 0 ||
+      centerX + halfWidth > canvas.clientWidth || centerY + halfHeight > canvas.clientHeight) {
+      void flow.setCenter(position.x, position.y, { zoom });
+    }
+  }
+
+  function revealTopic(id) {
+    const node = graph.nodes.find(({ id: nodeId }) => nodeId === id);
+    if (node) revealOnCanvas(node.position, node.width, node.height);
+  }
+
+  function selectTopic(id) {
+    setSelectedChildId(id === focusId ? null : id);
+    setKeyboardLinkId(null);
+    setSelectedEdgeId(null);
+  }
+
+  function chooseRelationship(value) {
+    if (draft?.to !== undefined) {
+      setLinks((current) => [...current, { ...draft, relationship: value }]);
+      setDraft(null);
+      return;
+    }
+    const next = new Map(relationshipEdits).set(editingLink.data.relationshipKey, value);
+    setRelationshipEdits(next);
+    saveRelationshipEdits(model.root.id, next, model.links.length);
+    setEditingLink(null);
+  }
+
+  const handleKeyDown = useEffectEvent((event) => {
+    if (noteId !== null || editingLink || draft?.to !== undefined || event.defaultPrevented || event.isComposing || event.repeat ||
+      event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target;
+    if (target instanceof HTMLElement &&
+      (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return;
+    const key = navigationKey(event);
+    const onMap = !target?.closest?.('button:not(.topic-title), a[href]');
+
+    if (draft && key === 'Escape') {
+      event.preventDefault();
+      setDraft(null);
+      return;
+    }
+    if (key === ' ' && onMap && !activeLink && !event.shiftKey) {
+      event.preventDefault();
+      setSelectedEdgeId(null);
+      if (!draft) setDraft({ from: keyboardSelectedId });
+      else if (draft.from !== keyboardSelectedId) {
+        canvasRef.current?.focus({ preventScroll: true });
+        setDraft({ ...draft, to: keyboardSelectedId });
+      }
+      return;
+    }
+    if (draft && (event.shiftKey || key === 'Enter')) return;
+
+    if (activeLink || event.shiftKey) {
+      const action = linkKeyAction(incidentLinks, activeLink, key, event.shiftKey);
       if (!action) return;
       event.preventDefault();
-      if (action.open) {
-        openBranch(action.id);
-        return;
+      if (action.type === 'exit') {
+        setKeyboardLinkId(null);
+        revealTopic(keyboardSelectedId);
+      } else if (action.type === 'open') {
+        followLink(action.id);
+      } else if (action.type === 'edit') {
+        canvasRef.current?.focus({ preventScroll: true });
+        setEditingLink(action.edge);
+      } else {
+        const { edge } = action.link;
+        setSelectedEdgeId(null);
+        setKeyboardLinkId(edge.id);
+        const route = crossLinkGeometry(edge.data, edge.label);
+        revealOnCanvas(route.label, 120, 24);
       }
-
-      setSelectedChildId(action.id === focusId ? null : action.id);
-      const node = graph.nodes.find(({ id }) => id === action.id);
-      const flow = flowRef.current;
-      const canvas = canvasRef.current;
-      if (!node || !flow || !canvas) return;
-
-      const { x, y, zoom } = flow.getViewport();
-      const centerX = node.position.x * zoom + x;
-      const centerY = node.position.y * zoom + y;
-      const halfWidth = node.width * zoom / 2 + 4;
-      const halfHeight = node.height * zoom / 2 + 4;
-      if (centerX - halfWidth < 0 || centerY - halfHeight < 0 ||
-        centerX + halfWidth > canvas.clientWidth || centerY + halfHeight > canvas.clientHeight) {
-        void flow.setCenter(node.position.x, node.position.y, { zoom });
-      }
+      return;
     }
 
+    if (key === 'Enter' && onMap) {
+      event.preventDefault();
+      setNoteId(keyboardSelectedId);
+      return;
+    }
+
+    const action = branchKeyAction(navigation, keyboardSelectedId, key);
+    if (!action) return;
+    event.preventDefault();
+    if (action.open) {
+      openBranch(action.id);
+      return;
+    }
+    canvasRef.current?.focus({ preventScroll: true });
+    selectTopic(action.id);
+    revealTopic(action.id);
+  });
+
+  useEffect(() => {
+    const onKeyDown = (event) => handleKeyDown(event);
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navigation, keyboardSelectedId, focusId, graph.nodes, openBranch]);
+  }, []);
 
-  const title = (id) => Object.hasOwn(titles, id) ? titles[id] : model.topics.get(id).node.text;
+  const title = (id) => noteTitles.get(id) ?? model.topics.get(id).node.text;
+
+  function updateNoteTitle(id, heading) {
+    if ((noteTitles.get(id) ?? '') === heading) return;
+    setNoteTitles((current) => {
+      const next = new Map(current);
+      if (heading) next.set(id, heading);
+      else next.delete(id);
+      return next;
+    });
+  }
   const goToParent = parentId === undefined ? undefined : () => openBranch(parentId);
   const selectedEdge = graph.edges.find((edge) => edge.id === selectedEdgeId);
-  const selecting = draft && !draft.to;
   const nodes = graph.nodes.map((node) => ({
     ...node,
     // Edges can enter the viewport before either endpoint's hidden handles mount.
@@ -276,65 +375,55 @@ function GalaxyMap({ model }) {
     ],
     data: node.type === 'external' ? {
       text: title(node.data.topicId) || 'Без названия',
-      path: model.topics.get(node.data.topicId).ancestors.map(title).join(' › '),
+      path: model.topics.get(node.data.topicId).ancestors.slice(1).map(title).join(' › '),
       open: () => followLink(node.data.topicId),
     } : {
       ...node.data,
       text: title(node.id),
-      keyboardSelected: node.id === keyboardSelectedId,
-      rename: (text) => setTitles((current) => ({ ...current, [node.id]: text })),
+      keyboardSelected: !activeLink && node.id === keyboardSelectedId,
+      select: () => selectTopic(node.id),
       expand: () => openBranch(node.id),
-      choose: selecting ? () => setDraft((current) => current.from
-        ? { ...current, to: node.id }
-        : { ...current, from: node.id }) : null,
       sourceSelected: draft?.from === node.id,
     },
   }));
+  const edges = graph.edges.map((edge) => {
+    if (edge.type !== 'crossLink') return edge;
+    const keyboardSelected = edge === activeLink?.edge;
+    const color = edge.data.relationship?.color ?? (keyboardSelected ? selectionColor : '#000');
+    return {
+      ...edge,
+      markerEnd: { ...edge.markerEnd, color },
+      data: { geometry: edge.data, keyboardSelected },
+    };
+  });
 
   return (
-    <main ref={canvasRef} aria-label="Майнд-карта">
-      <div className="map-tools" aria-label="Связи">
-        {!draft ? (
-          <button type="button" onClick={() => setDraft({ from: null, to: null, label: '' })}>
-            Создать связь
-          </button>
-        ) : (
-          <form onSubmit={(event) => {
-            event.preventDefault();
-            if (!draft.to) return;
-            setLinks((current) => [...current, { ...draft, label: draft.label.trim() }]);
-            setDraft(null);
-          }}>
-            <span aria-live="polite">
-              {draft.to ? `${title(draft.from)} → ${title(draft.to)}`
-                : draft.from ? `От «${title(draft.from)}». Выберите второй узел.`
-                  : 'Выберите первый узел.'}
-            </span>
-            {draft.to && (
-              <>
-                <input aria-label="Подпись связи" placeholder="Подпись связи" value={draft.label}
-                  onChange={(event) => setDraft({ ...draft, label: event.target.value })} />
-                <button type="submit">Подтвердить</button>
-              </>
-            )}
-            <button type="button" onClick={() => setDraft(null)}>Отмена</button>
-          </form>
-        )}
-      </div>
+    <main ref={canvasRef} aria-label="Майнд-карта" tabIndex={-1}>
       <ReactFlow
         nodes={nodes}
-        edges={graph.edges}
+        edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         nodeOrigin={nodeOrigin}
         onInit={onInit}
         onEdgeClick={(_, edge) => {
-          if (edge.type === 'hierarchy') setSelectedEdgeId(edge.id);
+          if (edge.type === 'hierarchy') {
+            setKeyboardLinkId(null);
+            setSelectedEdgeId(edge.id);
+          }
+          if (edge.type === 'crossLink' && !draft) {
+            const anchorId = edge.source === keyboardSelectedId || edge.target === keyboardSelectedId
+              ? keyboardSelectedId : (model.topics.has(edge.source) ? edge.source : edge.target);
+            canvasRef.current?.focus({ preventScroll: true });
+            selectTopic(anchorId);
+            setKeyboardLinkId(edge.id);
+          }
         }}
         onPaneClick={() => setSelectedEdgeId(null)}
         minZoom={0.5}
         maxZoom={32}
         panOnDrag
+        panActivationKeyCode={null}
         zoomOnScroll
         zoomOnPinch
         nodesDraggable={false}
@@ -345,7 +434,6 @@ function GalaxyMap({ model }) {
         onlyRenderVisibleElements
       >
         <ZoomControls
-          onCenter={() => focusId === model.root.id ? centerAt({ x: 0, y: 0 }) : openBranch(model.root.id)}
           onParent={goToParent}
           onLinkBack={linkHistory.length ? goBackByLink : undefined}
         />
@@ -355,16 +443,31 @@ function GalaxyMap({ model }) {
               title={title(id)} onNavigate={() => openBranch(id)} />
           ))}
         </ViewportPortal>
-        {selectedEdge && (
-          <Panel position="bottom-center" className="edge-navigation" aria-label="Переход по связи">
-            <button type="button" title={title(selectedEdge.source)}
-              onClick={() => centerAt(selectedEdge.data.source)}>К родителю</button>
-            <button type="button" title={title(selectedEdge.target)}
-              onClick={() => centerAt(selectedEdge.data.target)}>К потомку</button>
-            <button type="button" onClick={() => setSelectedEdgeId(null)}>Закрыть</button>
-          </Panel>
-        )}
+        <Panel position="bottom-right" className="controls-legend" aria-label="Управление картой">
+          {draft && <span role="status">От «{title(draft.from)}» · выберите целевой узел и нажмите пробел</span>}
+          <span><strong>Навигация</strong> <kbd>↑↓←→</kbd> / <kbd>WASD</kbd> / <kbd>HJKL</kbd></span>
+          <span><strong>Навигация по связям</strong> <kbd>&lt;Shift&gt;</kbd> + <kbd>&lt;Навигация&gt;</kbd></span>
+          <span><strong>Начать связь</strong> <kbd>&lt;Space&gt;</kbd></span>
+          {selectedEdge && (
+            <div className="edge-navigation" aria-label="Переход по связи">
+              <button type="button" title={title(selectedEdge.source)}
+                onClick={() => centerAt(selectedEdge.data.source)}>К родителю</button>
+              <button type="button" title={title(selectedEdge.target)}
+                onClick={() => centerAt(selectedEdge.data.target)}>К потомку</button>
+              <button type="button" onClick={() => setSelectedEdgeId(null)}>Закрыть</button>
+            </div>
+          )}
+        </Panel>
       </ReactFlow>
+      {(editingLink || draft?.to !== undefined) && (
+        <RelationshipPicker value={editingLink?.data.relationship?.value} chooseGroupFirst={!editingLink}
+          onChoose={chooseRelationship} onClose={() => { setEditingLink(null); setDraft(null); }} />
+      )}
+      {noteId !== null && (
+        <NodeNote storageKey={noteStorageKey(model.root.id, noteId)} drafts={noteDrafts.current}
+          title={title(noteId)} onTitleChange={(heading) => updateNoteTitle(noteId, heading)}
+          onClose={() => setNoteId(null)} />
+      )}
     </main>
   );
 }

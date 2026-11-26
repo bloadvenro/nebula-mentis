@@ -281,7 +281,7 @@ export function buildMap(definition, focusDirection) {
     }
     return {
       ...crossLinkEdge({ id: `extra:${index}`, from, to, label: link.label }),
-      data: { source: positions.get(from), target: positions.get(to) },
+      data: { source: positions.get(from), target: positions.get(to), relationship: link.relationship },
     };
   });
 

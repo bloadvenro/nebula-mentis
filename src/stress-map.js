@@ -17,16 +17,5 @@ export function createStressDefinition() {
     return { id, text, children };
   }
 
-  const links = sectors.flatMap((_, index) => {
-    const sector = index + 1;
-    const next = (index + 1) % sectors.length + 1;
-    return [
-      { from: `test-${sector}-1-1-1-1`, to: `test-${next}-4-4-4-4`, label: 'Передаёт данные' },
-      ...Array.from({ length: 5 }, (_, offset) => {
-        const station = `test-${sector}-${Math.floor(offset / breadth) + 1}-1-${offset % breadth + 1}`;
-        return { from: `${station}-1`, to: `${station}-4`, label: 'Сверяет сигнал' };
-      }),
-    ];
-  });
-  return { root: branch(), links };
+  return { root: branch(), links: [] };
 }

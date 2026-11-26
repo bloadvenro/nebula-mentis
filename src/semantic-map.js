@@ -1,4 +1,5 @@
 import { acrossBranch, buildMap, crossLinkEdge, NODE_HEIGHT, NODE_WIDTH } from './map.js';
+import { relationshipType } from './relationships.js';
 
 const badgeSize = 30;
 const childSizeRatio = 0.90;
@@ -39,7 +40,7 @@ export function createSemanticMap(definition) {
     root: definition.root,
     topics,
     links: edges.filter((edge) => edge.type === 'crossLink').map((edge) => ({
-      from: edge.source, to: edge.target, label: edge.label,
+      from: edge.source, to: edge.target, label: edge.label, relationship: edge.data.relationship,
     })),
   };
 }
@@ -48,7 +49,13 @@ function withDirectChildren(node) {
   return { ...node, children: (node.children ?? []).map((child) => ({ ...child, children: [] })) };
 }
 
-const arrowKeys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'];
+const arrowDirections = new Map([
+  ['ArrowRight', { x: 1, y: 0 }],
+  ['ArrowDown', { x: 0, y: 1 }],
+  ['ArrowLeft', { x: -1, y: 0 }],
+  ['ArrowUp', { x: 0, y: -1 }],
+]);
+const arrowKeys = [...arrowDirections.keys()];
 
 function arrowKey({ x, y }) {
   const quarterTurns = Math.round(Math.atan2(y, x) / (Math.PI / 2));
@@ -126,6 +133,54 @@ export function branchKeyAction(navigation, selectedId, key) {
   return child ? { id: child.id, open: false } : null;
 }
 
+export function incidentCrossLinks(edges, topicId) {
+  return edges.flatMap((edge) => {
+    if (edge.type !== 'crossLink' || (edge.source !== topicId && edge.target !== topicId)) return [];
+    const outgoing = edge.source === topicId;
+    const { source, target, fromGroup, toGroup, actualFrom, actualTo } = edge.data;
+    const sourceToTarget = {
+      x: target.x + (toGroup?.x ?? 0) - source.x - (fromGroup?.x ?? 0),
+      y: target.y + (toGroup?.y ?? 0) - source.y - (fromGroup?.y ?? 0),
+    };
+    return [{
+      edge,
+      destinationId: outgoing ? actualTo : actualFrom,
+      bearing: outgoing ? sourceToTarget : opposite(sourceToTarget),
+    }];
+  });
+}
+
+export function linkKeyAction(links, selected, key, shift) {
+  const direction = arrowDirections.get(key);
+  if (shift) {
+    if (selected && key === 'Enter') return { type: 'open', id: selected.destinationId };
+    if (!direction || !links.length) return null;
+    let closest = links[0];
+    let bestAlignment = -Infinity;
+    let bestDistance = Infinity;
+    for (const link of links) {
+      const { x, y } = link.bearing;
+      const distance = Math.hypot(x, y);
+      const alignment = distance ? (direction.x * x + direction.y * y) / distance : -Infinity;
+      if (alignment > bestAlignment || (alignment === bestAlignment && distance < bestDistance)) {
+        closest = link;
+        bestAlignment = alignment;
+        bestDistance = distance;
+      }
+    }
+    return { type: 'select', link: closest };
+  }
+  if (!selected) return null;
+  if (key === 'Escape') return { type: 'exit' };
+  if (key === 'Enter') return { type: 'edit', edge: selected.edge };
+  if (!direction) return null;
+
+  const index = links.indexOf(selected);
+  const step = key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 1;
+  const link = links[(index + step + links.length) % links.length];
+  return { type: 'select', link };
+}
+
 function placeExternalEndpoints(nodes, model, focus, visibleNodes) {
   const parentId = focus.ancestors.at(-1);
   const siblings = model.topics.get(parentId).node.children;
@@ -148,7 +203,7 @@ function placeExternalEndpoints(nodes, model, focus, visibleNodes) {
   }
   const placed = [];
   const width = 224;
-  const height = 44;
+  const height = 52;
   const gap = 96;
   for (const node of nodes) {
     const remote = model.topics.get(node.data.topicId);
@@ -178,7 +233,7 @@ function placeExternalEndpoints(nodes, model, focus, visibleNodes) {
   return placed;
 }
 
-export function projectMap(model, focusId, extraLinks) {
+export function projectMap(model, focusId, extraLinks, relationshipEdits = new Map()) {
   const focus = model.topics.get(focusId);
   const root = withDirectChildren(focus.node);
   const visible = new Set([root.id, ...root.children.map(({ id }) => id)]);
@@ -198,17 +253,21 @@ export function projectMap(model, focusId, extraLinks) {
     ? id
     : model.topics.get(id).ancestors.findLast((ancestor) => visible.has(ancestor));
 
-  const projected = [...model.links, ...extraLinks].flatMap(({ from, to, label }, index) => {
+  const projected = [...model.links, ...extraLinks].flatMap(({ from, to, label, relationship }, index) => {
     const source = endpoint(from);
     const target = endpoint(to);
     if (source === target) {
       if (source !== undefined) internalLinks.set(source, (internalLinks.get(source) ?? 0) + 1);
       return [];
     }
+    const relationshipKey = JSON.stringify([index, from, to]);
+    const type = relationshipType(relationshipEdits.get(relationshipKey)) ?? relationshipType(relationship);
     return [{
       from: source ?? externalEndpoint(from, target),
       to: target ?? externalEndpoint(to, source),
-      label,
+      label: type?.key ?? label,
+      relationshipKey,
+      relationship: type,
       id: `semantic:${index}`,
       actualFrom: from,
       actualTo: to,
@@ -270,6 +329,8 @@ export function projectMap(model, focusId, extraLinks) {
       boxes,
       actualFrom: link.actualFrom,
       actualTo: link.actualTo,
+      relationshipKey: link.relationshipKey,
+      relationship: link.relationship,
       fromGroup: link.from !== link.actualFrom ? visibleNodes.get(link.from)?.data.offset : null,
       toGroup: link.to !== link.actualTo ? visibleNodes.get(link.to)?.data.offset : null,
     },
