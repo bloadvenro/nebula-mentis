@@ -8,6 +8,20 @@ import '@blocknote/mantine/style.css';
 
 const hiddenCommands = new Set(['image', 'video', 'audio', 'file', 'emoji']);
 
+function confirmSuggestionWithTab(event) {
+  if (event.key !== 'Tab' || event.shiftKey || event.altKey || event.ctrlKey ||
+    event.metaKey || event.nativeEvent.isComposing) return;
+
+  const editable = event.target.closest('[contenteditable="true"][aria-expanded="true"]');
+  const selectedId = editable?.getAttribute('aria-activedescendant');
+  const selected = selectedId && editable.ownerDocument.getElementById(selectedId);
+  if (!selected || !event.currentTarget.contains(selected) || !selected.matches('[role="option"]')) return;
+
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) selected.click();
+}
+
 export function BlockNotePreview({ blocks }) {
   const editor = useCreateBlockNote({
     dictionary: ru,
@@ -57,7 +71,8 @@ export default function NoteBlockEditor({ blocks, html, editorRef, onChange }) {
 
   return (
     <BlockNoteView editor={editor} theme="light" autoFocus slashMenu={false}
-      filePanel={false} emojiPicker={false} onChange={(instance) => onChange(instance.document)}>
+      filePanel={false} emojiPicker={false} onKeyDownCapture={confirmSuggestionWithTab}
+      onChange={(instance) => onChange(instance.document)}>
       <SuggestionMenuController triggerCharacter="/" getItems={async (query) => filterSuggestionItems(
         getDefaultReactSlashMenuItems(editor).filter(({ key }) => !hiddenCommands.has(key)),
         query,
