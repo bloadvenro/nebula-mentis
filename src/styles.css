@@ -384,16 +384,11 @@ main:focus {
   margin-inline-start: auto;
 }
 
-.node-note-editor,
-.node-note-preview {
+.node-note-editor {
   box-sizing: border-box;
-  padding: 16px clamp(16px, 4vw, 56px);
+  padding: 16px clamp(40px, 4vw, 64px);
   overflow: auto;
   outline: none;
-}
-
-.node-note-editor {
-  padding-inline: clamp(40px, 4vw, 64px);
 }
 
 .node-note-editor > .bn-root {
@@ -411,26 +406,8 @@ main:focus {
   font-size: 13px;
 }
 
-.node-note-preview > div {
-  max-width: 80ch;
-  margin-inline: auto;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
-
-.node-note-preview pre {
-  padding: 12px;
-  overflow: auto;
-  background: #f4f4f4;
-}
-
-.node-note-preview img {
-  max-width: 100%;
-  height: auto;
-}
-
-.node-note-preview th,
-.node-note-preview td {
-  padding: 4px 8px;
-  border: 1px solid #ddd;
+.node-note .bn-block-content[data-note-selected] {
+  background-color: #eff6ff;
+  border-radius: 3px;
+  outline: 1px solid #bfdbfe;
 }

@@ -6,7 +6,6 @@ import { legacyNoteKeys, noteStorageKey, readLegacyNote, readNoteTitle, readNote
 export { noteStorageKey };
 
 const NoteBlockEditor = lazy(() => import('./note-block-editor.jsx'));
-const BlockNotePreview = lazy(async () => ({ default: (await import('./note-block-editor.jsx')).BlockNotePreview }));
 
 const blockNoteFormat = 'mind-mapper/blocks@1';
 
@@ -100,12 +99,10 @@ export async function restoreNoteTitles(mapId, nodeId) {
   return titles;
 }
 
-function noteContent(note, title, editing) {
+function noteContent(note, title) {
+  if (isEmptyNote(note)) return blankNoteForEditing();
   if (note.blocks) {
     const heading = blockHeading(note.blocks);
-    if (!editing) return {
-      blocks: note.blocks.flatMap((block) => block === heading ? block.children ?? [] : [block]),
-    };
     return {
       blocks: heading ? note.blocks : [
         { type: 'heading', props: { level: 1 }, content: title },
@@ -114,29 +111,25 @@ function noteContent(note, title, editing) {
     };
   }
   const tokens = marked.lexer(note.markdown);
-  const heading = noteHeading(tokens);
-  if (heading && !editing) tokens.splice(tokens.indexOf(heading), 1);
   const content = sanitizedHtml(marked.parser(tokens));
-  if (!editing || heading) return { html: content };
+  if (noteHeading(tokens)) return { html: content };
   const headingElement = document.createElement('h1');
   headingElement.textContent = title;
   return { html: headingElement.outerHTML + content };
 }
 
 export default function NodeNote({ storageKey, drafts, title, onTitleChange, onClose }) {
-  const [savedNote, setSavedNote] = useState(null);
-  const [editingNote, setEditingNote] = useState(null);
+  const [editorContent, setEditorContent] = useState(null);
+  const [selectingBlock, setSelectingBlock] = useState(false);
   const [storageFailed, setStorageFailed] = useState(false);
+  const savedNote = useRef(null);
   const dialogRef = useRef(null);
-  const previewRef = useRef(null);
   const editorRef = useRef(null);
   const mounted = useRef(false);
   const writable = useRef(false);
   const observedWrite = useRef(null);
-  const loading = savedNote === null;
-  const editing = editingNote !== null;
-  const empty = loading || isEmptyNote(savedNote);
   const noteTitle = title || 'Заметка узла';
+  const initialTitle = useRef(noteTitle);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -147,10 +140,6 @@ export default function NodeNote({ storageKey, drafts, title, onTitleChange, onC
       dialog.close();
     };
   }, []);
-
-  useLayoutEffect(() => {
-    if (!editing) previewRef.current?.focus();
-  }, [editing, loading]);
 
   function watchWrite(draft) {
     observedWrite.current = draft;
@@ -170,18 +159,18 @@ export default function NodeNote({ storageKey, drafts, title, onTitleChange, onC
       writable.current = value.writable;
       if (draft) watchWrite(draft);
       else setStorageFailed(!value.writable);
-      setSavedNote(note);
-      setEditingNote(isEmptyNote(note) ? blankNoteForEditing() : null);
+      savedNote.current = note;
+      setEditorContent(noteContent(note, initialTitle.current));
     }
     void load();
     return () => { cancelled = true; };
   }, [storageKey, drafts]);
 
   function saveBlocks(blocks) {
-    const legacyMarkdown = savedNote.legacyMarkdown ?? savedNote.markdown;
+    const legacyMarkdown = savedNote.current.legacyMarkdown ?? savedNote.current.markdown;
     const nextNote = { format: blockNoteFormat, blocks, legacyMarkdown: legacyMarkdown || undefined };
     const serialized = JSON.stringify(nextNote);
-    setSavedNote(nextNote);
+    savedNote.current = nextNote;
     const persisted = writable.current
       ? writeStoredNote(storageKey, serialized, headingTitle(nextNote)).then(() => true, () => false)
       : Promise.resolve(false);
@@ -193,19 +182,13 @@ export default function NodeNote({ storageKey, drafts, title, onTitleChange, onC
     watchWrite(draft);
   }
 
-  function showPreview() {
-    onTitleChange(headingTitle(savedNote));
-    if (empty) onClose();
-    else setEditingNote(null);
-  }
-
-  function edit() {
-    setEditingNote(noteContent(savedNote, noteTitle, true));
+  function closeNote() {
+    if (savedNote.current) onTitleChange(headingTitle(savedNote.current));
+    onClose();
   }
 
   function dismiss() {
-    if (!editing) onClose();
-    else if (!editorRef.current?.dismissMenu()) showPreview();
+    if (!editorRef.current?.dismissInput()) closeNote();
   }
 
   return (
@@ -215,70 +198,43 @@ export default function NodeNote({ storageKey, drafts, title, onTitleChange, onC
         dismiss();
       }}
       onKeyDownCapture={(event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          if (event.repeat || event.nativeEvent.isComposing) return;
-          if (editing && event.target instanceof Element) {
-            // Mantine handles Escape inside its popups. Prevent the native dialog cancel.
-            if (event.target.closest('[role="menu"], [role="dialog"]')) return;
-            const trigger = event.target.closest('button[aria-haspopup][aria-expanded="true"]');
-            if (trigger) {
-              trigger.click();
-              return;
-            }
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        if (event.repeat || event.nativeEvent.isComposing) return;
+        if (event.target instanceof Element) {
+          // Mantine handles Escape inside its popups. Prevent the native dialog cancel.
+          if (event.target.closest('[role="menu"], [role="dialog"]')) return;
+          const trigger = event.target.closest('button[aria-haspopup][aria-expanded="true"]');
+          if (trigger) {
+            trigger.click();
+            return;
           }
-          dismiss();
         }
-        if (!editing && event.key === 'Enter' && event.target === previewRef.current &&
-          !event.repeat && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          edit();
-        }
+        event.stopPropagation();
+        dismiss();
       }}>
       <header className="node-note-toolbar">
-        {(loading || editing) && <h1 id="node-note-title">{noteTitle}</h1>}
-        {editing && <span className="node-note-hint"><kbd>+</kbd> или <kbd>/</kbd> добавляет блок. Перетащи блок за ручку слева.</span>}
+        <h1 id="node-note-title">{noteTitle}</h1>
+        {editorContent && <span className="node-note-hint">
+          {selectingBlock ? (
+            <>Выбор блока · <kbd>↑↓←→</kbd> / <kbd>WASD</kbd> / <kbd>HJKL</kbd> · <kbd>Enter</kbd> редактировать · <kbd>Esc</kbd> к карте</>
+          ) : (
+            <><kbd>+</kbd> / <kbd>/</kbd> добавить блок · <kbd>Esc</kbd> выбрать блок</>
+          )}
+        </span>}
         {storageFailed && <span role="status">Заметка сохранена только до закрытия страницы</span>}
         <div className="node-note-actions">
-          {editing ? (
-            <button type="button" onClick={showPreview}>{empty ? 'К карте' : 'Предпросмотр'} <kbd>Esc</kbd></button>
-          ) : (
-            <>
-              {!loading && <button type="button" onClick={edit}>Редактировать <kbd>Enter</kbd></button>}
-              <button type="button" onClick={onClose}>К карте <kbd>Esc</kbd></button>
-            </>
-          )}
+          <button type="button" onClick={closeNote}>К карте</button>
         </div>
       </header>
-      {loading ? (
+      {editorContent === null ? (
         <p className="node-note-editor" role="status">Открываю заметку…</p>
-      ) : editing ? (
-        <div className="node-note-editor">
-          <Suspense fallback={<p role="status">Открываю редактор…</p>}>
-            <NoteBlockEditor {...editingNote} editorRef={editorRef} onChange={saveBlocks} />
-          </Suspense>
-        </div>
       ) : (
-        <NotePreview note={savedNote} title={noteTitle} previewRef={previewRef} />
+        <Suspense fallback={<p className="node-note-editor" role="status">Открываю редактор…</p>}>
+          <NoteBlockEditor {...editorContent} editorRef={editorRef}
+            onSelectionModeChange={setSelectingBlock} onChange={saveBlocks} />
+        </Suspense>
       )}
     </dialog>
-  );
-}
-
-function NotePreview({ note, title, previewRef }) {
-  const { blocks, html } = noteContent(note, title, false);
-  return (
-    <article ref={previewRef} className="node-note-preview" tabIndex={0} aria-label="Предпросмотр заметки">
-      <div>
-        <h1 id="node-note-title">{title}</h1>
-        {blocks?.length ? (
-          <Suspense fallback={<p role="status">Открываю заметку…</p>}>
-            <BlockNotePreview blocks={blocks} />
-          </Suspense>
-        ) : html?.trim() ? (
-          <div dangerouslySetInnerHTML={{ __html: html }} />
-        ) : <p>Заметка пуста.</p>}
-      </div>
-    </article>
   );
 }
