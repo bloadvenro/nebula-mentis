@@ -4,12 +4,13 @@ import { BaseEdge, Handle, Panel, Position, ReactFlow, useViewport, ViewportPort
 import '@xyflow/react/dist/style.css';
 import definition from '../map.json';
 import { routeCrossLink } from './cross-link.js';
+import { addTopic, restoreMap, saveTopic } from './map-topics.js';
 import NodeNote, { noteStorageKey, restoreNoteTitles } from './node-note.jsx';
 import RelationshipPicker from './relationship-picker.jsx';
 import { readRelationshipEdits, saveRelationshipEdits } from './relationships.js';
 import { navigationKey } from './navigation-keys.js';
 import {
-  branchKeyAction, branchNavigation, createSemanticMap, GROUP_RADIUS, incidentCrossLinks, linkKeyAction, projectMap,
+  branchKeyAction, branchNavigation, GROUP_RADIUS, incidentCrossLinks, linkKeyAction, projectMap,
 } from './semantic-map.js';
 import { createStressDefinition } from './stress-map.js';
 import './styles.css';
@@ -166,7 +167,8 @@ function ZoomControls({ onParent, onLinkBack }) {
   );
 }
 
-function GalaxyMap({ model }) {
+function GalaxyMap({ initialModel }) {
+  const [model, setModel] = useState(initialModel);
   const [view, setView] = useState({ id: model.root.id });
   const [linkHistory, setLinkHistory] = useState([]);
   const focusId = view.id;
@@ -179,11 +181,13 @@ function GalaxyMap({ model }) {
   const [noteTitles, setNoteTitles] = useState(() => restoreNoteTitles(model.root.id));
   const [draft, setDraft] = useState(null);
   const [noteId, setNoteId] = useState(null);
+  const [topicStorageFailed, setTopicStorageFailed] = useState(false);
   const noteDrafts = useRef(new Map());
+  const newTopicToReveal = useRef(null);
   const flowRef = useRef(null);
   const canvasRef = useRef(null);
   const keyboardSelectedId = selectedChildId ?? focusId;
-  const focusDirection = model.topics.get(focusId).direction;
+  const { x: focusX = 0, y: focusY = 0 } = model.topics.get(focusId).direction ?? {};
   const navigation = useMemo(() => branchNavigation(model, focusId), [model, focusId]);
   const { parentId } = navigation;
   const graph = useMemo(() => projectMap(model, focusId, links, relationshipEdits),
@@ -201,10 +205,10 @@ function GalaxyMap({ model }) {
       void flow.setViewport(view.viewport);
       return;
     }
-    const x = (focusDirection?.x ?? 0) * Math.min(canvas.clientWidth * 0.18, 240);
-    const y = (focusDirection?.y ?? 0) * Math.min(canvas.clientHeight * 0.18, 160);
+    const x = focusX * Math.min(canvas.clientWidth * 0.18, 240);
+    const y = focusY * Math.min(canvas.clientHeight * 0.18, 160);
     void flow.setCenter(x, y, { zoom: 1 });
-  }, [view, focusDirection]);
+  }, [view, focusX, focusY]);
 
   function onInit(flow) {
     flowRef.current = flow;
@@ -263,10 +267,28 @@ function GalaxyMap({ model }) {
     if (node) revealOnCanvas(node.position, node.width, node.height);
   }
 
+  useLayoutEffect(() => {
+    const id = newTopicToReveal.current;
+    if (id === null) return;
+    newTopicToReveal.current = null;
+    revealTopic(id);
+  }, [graph]);
+
   function selectTopic(id) {
     setSelectedChildId(id === focusId ? null : id);
     setKeyboardLinkId(null);
     setSelectedEdgeId(null);
+  }
+
+  function createTopic(parentId) {
+    const { model: nextModel, topic } = addTopic(model, parentId);
+    if (!saveTopic(model.root.id, parentId, topic)) setTopicStorageFailed(true);
+
+    newTopicToReveal.current = topic.id;
+    canvasRef.current?.focus({ preventScroll: true });
+    setModel(nextModel);
+    if (parentId !== focusId) setView({ id: parentId });
+    selectTopic(topic.id);
   }
 
   function chooseRelationship(value) {
@@ -282,13 +304,24 @@ function GalaxyMap({ model }) {
   }
 
   const handleKeyDown = useEffectEvent((event) => {
-    if (noteId !== null || editingLink || draft?.to !== undefined || event.defaultPrevented || event.isComposing || event.repeat ||
+    if (noteId !== null || editingLink || draft?.to !== undefined || event.defaultPrevented || event.isComposing ||
       event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target;
     if (target instanceof HTMLElement &&
       (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return;
     const key = navigationKey(event);
     const onMap = !target?.closest?.('button:not(.topic-title), a[href]');
+
+    if (key === 'Tab') {
+      const onTopic = target === document.body || target === canvasRef.current || target?.closest?.('.topic-title');
+      if (!onTopic || draft || activeLink) return;
+      const parentId = event.shiftKey ? model.topics.get(keyboardSelectedId).ancestors.at(-1) : keyboardSelectedId;
+      if (parentId === undefined) return;
+      event.preventDefault();
+      if (!event.repeat) createTopic(parentId);
+      return;
+    }
+    if (event.repeat) return;
 
     if (draft && key === 'Escape') {
       event.preventDefault();
@@ -445,7 +478,10 @@ function GalaxyMap({ model }) {
         </ViewportPortal>
         <Panel position="bottom-right" className="controls-legend" aria-label="Управление картой">
           {draft && <span role="status">От «{title(draft.from)}» · выберите целевой узел и нажмите пробел</span>}
+          {topicStorageFailed && <span role="status">Некоторые узлы сохранены только до закрытия страницы</span>}
           <span><strong>Навигация</strong> <kbd>↑↓←→</kbd> / <kbd>WASD</kbd> / <kbd>HJKL</kbd></span>
+          <span><strong>Добавить дочерний узел</strong> <kbd>&lt;Tab&gt;</kbd></span>
+          <span><strong>Добавить соседний узел</strong> <kbd>&lt;Shift&gt;</kbd> + <kbd>&lt;Tab&gt;</kbd></span>
           <span><strong>Навигация по связям</strong> <kbd>&lt;Shift&gt;</kbd> + <kbd>&lt;Навигация&gt;</kbd></span>
           <span><strong>Начать связь</strong> <kbd>&lt;Space&gt;</kbd></span>
           {selectedEdge && (
@@ -475,7 +511,7 @@ function GalaxyMap({ model }) {
 const app = createRoot(document.getElementById('app'));
 try {
   const isStressMap = new URLSearchParams(window.location.search).get('map') === 'stress';
-  app.render(<GalaxyMap model={createSemanticMap(isStressMap ? createStressDefinition() : definition)} />);
+  app.render(<GalaxyMap initialModel={restoreMap(isStressMap ? createStressDefinition() : definition)} />);
 } catch (error) {
   app.render(<p className="map-error" role="alert">{error.message}</p>);
 }
