@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { Activity, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BaseEdge, Handle, Panel, Position, ReactFlow, useViewport, ViewportPortal } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import definition from '../map.json';
 import { routeCrossLink } from './cross-link.js';
+import MapCatalog, { readMapCatalog, saveMapProject } from './map-catalog.jsx';
 import { addTopic, removeTopic, restoreMap, saveTopic, saveTopicVisibility } from './map-topics.js';
 import NodeNote, { noteStorageKey, restoreNoteTitles } from './node-note.jsx';
 import RelationshipPicker from './relationship-picker.jsx';
@@ -167,7 +168,7 @@ function ZoomControls({ onParent, onLinkBack }) {
   );
 }
 
-function GalaxyMap({ initialModel }) {
+function GalaxyMap({ initialModel, onOpenCatalog, onRootTitleChange }) {
   const [map, setMap] = useState(() => ({
     model: initialModel,
     links: [],
@@ -182,12 +183,15 @@ function GalaxyMap({ initialModel }) {
   const [selectedEdgeId, setSelectedEdgeId] = useState(null);
   const [keyboardLinkId, setKeyboardLinkId] = useState(null);
   const [editingLink, setEditingLink] = useState(null);
-  const [noteTitles, setNoteTitles] = useState(() => restoreNoteTitles(model.root.id));
+  const [noteTitles, setNoteTitles] = useState(() => new Map());
+  const titlesLoaded = useRef(false);
+  const editedTitles = useRef(new Set());
   const [draft, setDraft] = useState(null);
   const [noteId, setNoteId] = useState(null);
   const [topicStorageFailed, setTopicStorageFailed] = useState(false);
   const noteDrafts = useRef(new Map());
   const topicToReveal = useRef(null);
+  const savedViewport = useRef(null);
   const flowRef = useRef(null);
   const canvasRef = useRef(null);
   const keyboardSelectedId = selectedChildId ?? focusId;
@@ -202,9 +206,31 @@ function GalaxyMap({ initialModel }) {
   const activeLink = incidentLinks.find(({ edge }) => edge.id === keyboardLinkId);
 
   useLayoutEffect(() => {
+    canvasRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    if (titlesLoaded.current) return;
+    let mounted = true;
+    Promise.resolve(restoreNoteTitles(initialModel.root.id)).then((titles) => {
+      if (!mounted) return;
+      titlesLoaded.current = true;
+      setNoteTitles((current) => {
+        const next = new Map(titles);
+        for (const id of editedTitles.current) {
+          if (current.has(id)) next.set(id, current.get(id));
+          else next.delete(id);
+        }
+        return next;
+      });
+    });
+    return () => { mounted = false; };
+  }, [initialModel.root.id]);
+
+  useLayoutEffect(() => {
     const flow = flowRef.current;
     const canvas = canvasRef.current;
-    if (!flow || !canvas) return;
+    if (!flow || !canvas || savedViewport.current) return;
     if (view.viewport) {
       void flow.setViewport(view.viewport);
       return;
@@ -213,6 +239,13 @@ function GalaxyMap({ initialModel }) {
     const y = focusY * Math.min(canvas.clientHeight * 0.18, 160);
     void flow.setCenter(x, y, { zoom: 1 });
   }, [view, focusX, focusY]);
+
+  useEffect(() => {
+    if (!savedViewport.current || !flowRef.current) return;
+    // React Flow reattaches pan and zoom before this effect when the map is shown again.
+    void flowRef.current.setViewport(savedViewport.current);
+    savedViewport.current = null;
+  }, []);
 
   function onInit(flow) {
     flowRef.current = flow;
@@ -406,6 +439,12 @@ function GalaxyMap({ initialModel }) {
       setDraft(null);
       return;
     }
+    if (key === 'Escape' && !event.shiftKey && !activeLink && onOpenCatalog) {
+      event.preventDefault();
+      savedViewport.current = flowRef.current?.getViewport() ?? null;
+      onOpenCatalog();
+      return;
+    }
     if (key === ' ' && onMap && !activeLink && !event.shiftKey) {
       event.preventDefault();
       setSelectedEdgeId(null);
@@ -458,7 +497,7 @@ function GalaxyMap({ initialModel }) {
     revealTopic(action.id);
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKeyDown = (event) => handleKeyDown(event);
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -467,6 +506,8 @@ function GalaxyMap({ initialModel }) {
   const title = (id) => noteTitles.get(id) ?? model.topics.get(id).node.text;
 
   function updateNoteTitle(id, heading) {
+    if (!titlesLoaded.current) editedTitles.current.add(id);
+    if (id === model.root.id) onRootTitleChange?.(id, heading);
     if ((noteTitles.get(id) ?? '') === heading) return;
     setNoteTitles((current) => {
       const next = new Map(current);
@@ -511,6 +552,7 @@ function GalaxyMap({ initialModel }) {
   return (
     <main ref={canvasRef} aria-label="Майнд-карта" tabIndex={-1}>
       <ReactFlow
+        id={model.root.id}
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
@@ -564,6 +606,7 @@ function GalaxyMap({ initialModel }) {
           <span><strong>Отменить / повторить</strong> <kbd>Ctrl/Cmd+Z</kbd> / <kbd>Ctrl/Cmd+R</kbd></span>
           <span><strong>Навигация по связям</strong> <kbd>&lt;Shift&gt;</kbd> + <kbd>&lt;Навигация&gt;</kbd></span>
           <span><strong>Начать связь</strong> <kbd>&lt;Space&gt;</kbd></span>
+          {onOpenCatalog && <span><strong>Список карт</strong> <kbd>Esc</kbd></span>}
           {selectedEdge && (
             <div className="edge-navigation" aria-label="Переход по связи">
               <button type="button" title={title(selectedEdge.source)}
@@ -588,10 +631,78 @@ function GalaxyMap({ initialModel }) {
   );
 }
 
+const seedProject = { id: definition.root.id, createdAt: 0 };
+const defaultMapTitle = definition.root.text;
+
+function loadProject(id) {
+  return restoreMap(id === seedProject.id ? definition : { root: { id, text: defaultMapTitle, children: [] } });
+}
+
+function MapWorkspace() {
+  const [initialCatalog] = useState(() => {
+    const stored = readMapCatalog();
+    const needsSeed = !stored.some(({ id }) => id === seedProject.id);
+    return { projects: needsSeed ? [seedProject, ...stored] : stored, needsSeed, openSeed: !stored.length };
+  });
+  const [projects, setProjects] = useState(initialCatalog.projects);
+  const [activeId, setActiveId] = useState(() => initialCatalog.openSeed ? seedProject.id : null);
+  const [selectedId, setSelectedId] = useState(() => projects[0].id);
+  const [visited, setVisited] = useState(() => activeId ? new Map([[activeId, loadProject(activeId)]]) : new Map());
+  const [titles, setTitles] = useState(() => new Map());
+  const [storageFailed, setStorageFailed] = useState(false);
+
+  useEffect(() => {
+    if (initialCatalog.needsSeed && !saveMapProject(seedProject)) setStorageFailed(true);
+  }, [initialCatalog]);
+
+  useEffect(() => {
+    let mounted = true;
+    for (const { id } of initialCatalog.projects) {
+      Promise.resolve(restoreNoteTitles(id, id)).then((savedTitles) => {
+        if (!mounted) return;
+        setTitles((current) => current.has(id) ? current : new Map(current).set(id, savedTitles.get(id) ?? ''));
+      });
+    }
+    return () => { mounted = false; };
+  }, [initialCatalog]);
+
+  function openProject(id) {
+    if (!visited.has(id)) setVisited(new Map(visited).set(id, loadProject(id)));
+    setSelectedId(id);
+    setActiveId(id);
+  }
+
+  function createProject() {
+    const project = { id: `map-${crypto.randomUUID()}`, createdAt: Date.now() };
+    if (!saveMapProject(project)) setStorageFailed(true);
+    setProjects((current) => [...current, project]);
+    openProject(project.id);
+  }
+
+  function updateProjectTitle(id, title) {
+    setTitles((current) => current.get(id) === title ? current : new Map(current).set(id, title));
+  }
+
+  return (
+    <>
+      {activeId === null && (
+        <MapCatalog projects={projects.map((project) => ({ ...project, title: titles.get(project.id) || defaultMapTitle }))}
+          selectedId={selectedId} onSelect={setSelectedId} onOpen={openProject} onCreate={createProject}
+          storageFailed={storageFailed} />
+      )}
+      {[...visited].map(([id, initialModel]) => (
+        <Activity key={id} mode={id === activeId ? 'visible' : 'hidden'}>
+          <GalaxyMap initialModel={initialModel} onOpenCatalog={() => setActiveId(null)} onRootTitleChange={updateProjectTitle} />
+        </Activity>
+      ))}
+    </>
+  );
+}
+
 const app = createRoot(document.getElementById('app'));
 try {
   const isStressMap = new URLSearchParams(window.location.search).get('map') === 'stress';
-  app.render(<GalaxyMap initialModel={restoreMap(isStressMap ? createStressDefinition() : definition)} />);
+  app.render(isStressMap ? <GalaxyMap initialModel={restoreMap(createStressDefinition())} /> : <MapWorkspace />);
 } catch (error) {
   app.render(<p className="map-error" role="alert">{error.message}</p>);
 }

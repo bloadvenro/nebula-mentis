@@ -18,6 +18,66 @@ main:focus {
   outline: none;
 }
 
+.map-catalog {
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 32px 20px;
+}
+
+.map-catalog-content {
+  max-width: 600px;
+  margin-inline: auto;
+}
+
+.map-catalog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.map-catalog-header h1 {
+  margin: 0;
+  font-size: 24px;
+}
+
+.map-catalog button {
+  padding: 8px 12px;
+  border: 1px solid #000;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.map-catalog-keys {
+  color: #555;
+  font-size: 13px;
+}
+
+.map-catalog-list {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.map-catalog-list button {
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.map-catalog button:hover {
+  background: #f3f6f9;
+}
+
+.map-catalog button:focus-visible,
+.map-catalog button[aria-current='true'] {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
 .zoom-controls,
 .edge-navigation {
   display: flex;

@@ -1,16 +1,14 @@
-import React, { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
+import { legacyNoteKeys, noteStorageKey, readLegacyNote, readNoteTitle, readNoteTitles, readStoredNote, writeStoredNote } from './note-storage.js';
+
+export { noteStorageKey };
 
 const NoteBlockEditor = lazy(() => import('./note-block-editor.jsx'));
 const BlockNotePreview = lazy(async () => ({ default: (await import('./note-block-editor.jsx')).BlockNotePreview }));
 
-const notePrefix = 'mind-mapper:note:';
 const blockNoteFormat = 'mind-mapper/blocks@1';
-
-export function noteStorageKey(mapId, nodeId) {
-  return `${notePrefix}${JSON.stringify([mapId, nodeId])}`;
-}
 
 function noteHeading(tokens) {
   return tokens.find((token) => token.type === 'heading' && token.depth === 1);
@@ -64,29 +62,42 @@ function sanitizedHtml(html) {
   return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
 }
 
-export function restoreNoteTitles(mapId) {
-  const titles = new Map();
+function legacyTitle(value) {
   try {
-    const prefix = `${notePrefix}[${JSON.stringify(mapId)},`;
-    for (const key of Object.keys(localStorage)) {
-      if (!key.startsWith(prefix)) continue;
-      const [, nodeId] = JSON.parse(key.slice(notePrefix.length));
-      const title = headingTitle(decodeNote(localStorage.getItem(key) ?? ''));
-      if (title) titles.set(nodeId, title);
-    }
+    return headingTitle(decodeNote(value ?? ''));
   } catch {
-    // The map is usable when browser storage is unavailable.
+    return '';
   }
-  return titles;
 }
 
-function readNote(key, drafts) {
-  if (drafts.has(key)) return decodeNote(drafts.get(key));
+export async function restoreNoteTitle(mapId, nodeId) {
+  const key = noteStorageKey(mapId, nodeId);
+  const legacy = readLegacyNote(key);
   try {
-    return decodeNote(localStorage.getItem(key) ?? '');
+    const stored = await readNoteTitle(key);
+    if (stored !== undefined) return stored.title;
   } catch {
-    return { markdown: '' };
+    // Legacy notes are still available if IndexedDB is blocked.
   }
+  return legacyTitle(legacy);
+}
+
+export async function restoreNoteTitles(mapId, nodeId) {
+  if (nodeId !== undefined) {
+    const title = await restoreNoteTitle(mapId, nodeId);
+    return title ? new Map([[nodeId, title]]) : new Map();
+  }
+
+  const titles = new Map();
+  for (const { key, nodeId: id } of legacyNoteKeys(mapId)) {
+    const title = legacyTitle(readLegacyNote(key));
+    if (title) titles.set(id, title);
+  }
+  for (const { nodeId: id, title } of await readNoteTitles(mapId).catch(() => [])) {
+    if (title) titles.set(id, title);
+    else titles.delete(id);
+  }
+  return titles;
 }
 
 function noteContent(note, title, editing) {
@@ -113,39 +124,73 @@ function noteContent(note, title, editing) {
 }
 
 export default function NodeNote({ storageKey, drafts, title, onTitleChange, onClose }) {
-  const [savedNote, setSavedNote] = useState(() => readNote(storageKey, drafts));
-  const [editingNote, setEditingNote] = useState(() => isEmptyNote(savedNote) ? blankNoteForEditing() : null);
-  const [storageFailed, setStorageFailed] = useState(() => drafts.has(storageKey));
+  const [savedNote, setSavedNote] = useState(null);
+  const [editingNote, setEditingNote] = useState(null);
+  const [storageFailed, setStorageFailed] = useState(false);
   const dialogRef = useRef(null);
   const previewRef = useRef(null);
   const editorRef = useRef(null);
+  const mounted = useRef(false);
+  const writable = useRef(false);
+  const observedWrite = useRef(null);
+  const loading = savedNote === null;
   const editing = editingNote !== null;
-  const empty = isEmptyNote(savedNote);
+  const empty = loading || isEmptyNote(savedNote);
   const noteTitle = title || 'Заметка узла';
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
+    mounted.current = true;
     dialog.showModal();
-    return () => dialog.close();
+    return () => {
+      mounted.current = false;
+      dialog.close();
+    };
   }, []);
 
   useLayoutEffect(() => {
-    if (!editing) previewRef.current.focus();
-  }, [editing]);
+    if (!editing) previewRef.current?.focus();
+  }, [editing, loading]);
+
+  function watchWrite(draft) {
+    observedWrite.current = draft;
+    void draft.persisted.then((success) => {
+      if (mounted.current && observedWrite.current === draft) setStorageFailed(!success);
+    });
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      const stored = drafts.get(storageKey) ?? await readStoredNote(storageKey, legacyTitle);
+      if (cancelled) return;
+      const draft = drafts.get(storageKey);
+      const value = draft ?? stored;
+      const note = decodeNote(value.value);
+      writable.current = value.writable;
+      if (draft) watchWrite(draft);
+      else setStorageFailed(!value.writable);
+      setSavedNote(note);
+      setEditingNote(isEmptyNote(note) ? blankNoteForEditing() : null);
+    }
+    void load();
+    return () => { cancelled = true; };
+  }, [storageKey, drafts]);
 
   function saveBlocks(blocks) {
     const legacyMarkdown = savedNote.legacyMarkdown ?? savedNote.markdown;
     const nextNote = { format: blockNoteFormat, blocks, legacyMarkdown: legacyMarkdown || undefined };
     const serialized = JSON.stringify(nextNote);
     setSavedNote(nextNote);
-    try {
-      localStorage.setItem(storageKey, serialized);
-      drafts.delete(storageKey);
-      setStorageFailed(false);
-    } catch {
-      drafts.set(storageKey, serialized);
-      setStorageFailed(true);
-    }
+    const persisted = writable.current
+      ? writeStoredNote(storageKey, serialized, headingTitle(nextNote)).then(() => true, () => false)
+      : Promise.resolve(false);
+    const draft = { value: serialized, writable: writable.current, persisted };
+    drafts.set(storageKey, draft);
+    void persisted.then((success) => {
+      if (success && drafts.get(storageKey) === draft) drafts.delete(storageKey);
+    });
+    watchWrite(draft);
   }
 
   function showPreview() {
@@ -191,7 +236,7 @@ export default function NodeNote({ storageKey, drafts, title, onTitleChange, onC
         }
       }}>
       <header className="node-note-toolbar">
-        {editing && <h1 id="node-note-title">{noteTitle}</h1>}
+        {(loading || editing) && <h1 id="node-note-title">{noteTitle}</h1>}
         {editing && <span className="node-note-hint"><kbd>+</kbd> или <kbd>/</kbd> добавляет блок. Перетащи блок за ручку слева.</span>}
         {storageFailed && <span role="status">Заметка сохранена только до закрытия страницы</span>}
         <div className="node-note-actions">
@@ -199,13 +244,15 @@ export default function NodeNote({ storageKey, drafts, title, onTitleChange, onC
             <button type="button" onClick={showPreview}>{empty ? 'К карте' : 'Предпросмотр'} <kbd>Esc</kbd></button>
           ) : (
             <>
-              <button type="button" onClick={edit}>Редактировать <kbd>Enter</kbd></button>
+              {!loading && <button type="button" onClick={edit}>Редактировать <kbd>Enter</kbd></button>}
               <button type="button" onClick={onClose}>К карте <kbd>Esc</kbd></button>
             </>
           )}
         </div>
       </header>
-      {editing ? (
+      {loading ? (
+        <p className="node-note-editor" role="status">Открываю заметку…</p>
+      ) : editing ? (
         <div className="node-note-editor">
           <Suspense fallback={<p role="status">Открываю редактор…</p>}>
             <NoteBlockEditor {...editingNote} editorRef={editorRef} onChange={saveBlocks} />
