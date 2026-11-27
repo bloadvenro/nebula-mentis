@@ -30,8 +30,8 @@ export function BlockNotePreview({ blocks }) {
   return <BlockNoteView editor={editor} editable={false} theme="light" />;
 }
 
-export default function NoteBlockEditor({ blocks, html, editorRef, onChange }) {
-  const [{ editor, firstEmptyParagraph }] = useState(() => {
+export default function NoteBlockEditor({ blocks, html, editorRef, focusTitle, onChange }) {
+  const [{ editor, focusBlock }] = useState(() => {
     const instance = BlockNoteEditor.create({
       dictionary: ru,
       initialContent: blocks,
@@ -45,20 +45,27 @@ export default function NoteBlockEditor({ blocks, html, editorRef, onChange }) {
     }
 
     const [heading, ...body] = instance.document;
+    if (focusTitle) return { editor: instance, focusBlock: heading };
     if (heading?.type === 'heading' && heading.props.level === 1 && !heading.children.length &&
       body.every((block) => block.type === 'paragraph' && !block.children.length &&
         block.content.every((part) => part.type === 'text' && !part.text.trim()))) {
-      const firstEmptyParagraph = body[0] ?? instance.insertBlocks([{ type: 'paragraph' }], heading, 'after')[0];
-      return { editor: instance, firstEmptyParagraph };
+      const paragraph = body[0] ?? instance.insertBlocks([{ type: 'paragraph' }], heading, 'after')[0];
+      return { editor: instance, focusBlock: paragraph };
     }
     return { editor: instance };
   });
 
   useLayoutEffect(() => {
-    if (!firstEmptyParagraph) return;
-    editor.setTextCursorPosition(firstEmptyParagraph, 'start');
-    editor.focus();
-  }, [editor, firstEmptyParagraph]);
+    if (!focusBlock) return;
+    let cancelled = false;
+    // The enclosing dialog opens in its layout effect after the editor mounts.
+    queueMicrotask(() => {
+      if (cancelled) return;
+      editor.setTextCursorPosition(focusBlock, 'start');
+      editor.focus();
+    });
+    return () => { cancelled = true; };
+  }, [editor, focusBlock]);
 
   useImperativeHandle(editorRef, () => ({
     dismissMenu() {
@@ -69,9 +76,21 @@ export default function NoteBlockEditor({ blocks, html, editorRef, onChange }) {
     },
   }), [editor]);
 
+  function handleKeyDownCapture(event) {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
+      (event.code === 'KeyR' || event.key.toLowerCase() === 'r') && !event.nativeEvent.isComposing &&
+      event.target.closest('.bn-editor[contenteditable="true"]')) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) editor.redo();
+      return;
+    }
+    confirmSuggestionWithTab(event);
+  }
+
   return (
     <BlockNoteView editor={editor} theme="light" autoFocus slashMenu={false}
-      filePanel={false} emojiPicker={false} onKeyDownCapture={confirmSuggestionWithTab}
+      filePanel={false} emojiPicker={false} onKeyDownCapture={handleKeyDownCapture}
       onChange={(instance) => onChange(instance.document)}>
       <SuggestionMenuController triggerCharacter="/" getItems={async (query) => filterSuggestionItems(
         getDefaultReactSlashMenuItems(editor).filter(({ key }) => !hiddenCommands.has(key)),

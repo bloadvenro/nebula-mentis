@@ -42,10 +42,13 @@ export function readRelationshipEdits(mapId) {
   }
 }
 
-export function saveRelationshipEdits(mapId, edits, modelLinkCount) {
+export function saveRelationshipEdit(mapId, key, value, modelLinkCount) {
   try {
-    const saved = [...edits].filter(([key]) => JSON.parse(key)[0] < modelLinkCount);
-    localStorage.setItem(storageKey(mapId), JSON.stringify(saved));
+    if (JSON.parse(key)[0] >= modelLinkCount) return;
+    const saved = readRelationshipEdits(mapId);
+    if (value === undefined) saved.delete(key);
+    else saved.set(key, value);
+    localStorage.setItem(storageKey(mapId), JSON.stringify([...saved]));
   } catch {
     // The edit remains available in the current session.
   }

@@ -24,6 +24,22 @@ function inlineText(content) {
   return content.map((part) => part.type === 'link' ? inlineText(part.content) : part.text).join('');
 }
 
+function isEmptyNote(note) {
+  if (note.blocks) {
+    return note.blocks.every((block) => (
+      (block.type === 'paragraph' || (block.type === 'heading' && block.props?.level === 1)) &&
+      !block.children?.length &&
+      (block.content ?? []).every((part) => part.type === 'text' && !part.text.trim())
+    ));
+  }
+  return marked.lexer(note.markdown).every((token) => token.type === 'space' ||
+    (token.type === 'heading' && token.depth === 1 && !token.text.trim()));
+}
+
+function blankNoteForEditing() {
+  return { blocks: [{ type: 'heading', props: { level: 1 }, content: '' }], focusTitle: true };
+}
+
 function headingTitle(note) {
   if (note.blocks) return inlineText(blockHeading(note.blocks)?.content ?? []).trim();
   const heading = noteHeading(marked.lexer(note.markdown));
@@ -98,12 +114,13 @@ function noteContent(note, title, editing) {
 
 export default function NodeNote({ storageKey, drafts, title, onTitleChange, onClose }) {
   const [savedNote, setSavedNote] = useState(() => readNote(storageKey, drafts));
-  const [editingNote, setEditingNote] = useState(null);
+  const [editingNote, setEditingNote] = useState(() => isEmptyNote(savedNote) ? blankNoteForEditing() : null);
   const [storageFailed, setStorageFailed] = useState(() => drafts.has(storageKey));
   const dialogRef = useRef(null);
   const previewRef = useRef(null);
   const editorRef = useRef(null);
   const editing = editingNote !== null;
+  const empty = isEmptyNote(savedNote);
   const noteTitle = title || 'Заметка узла';
 
   useLayoutEffect(() => {
@@ -133,7 +150,8 @@ export default function NodeNote({ storageKey, drafts, title, onTitleChange, onC
 
   function showPreview() {
     onTitleChange(headingTitle(savedNote));
-    setEditingNote(null);
+    if (empty) onClose();
+    else setEditingNote(null);
   }
 
   function edit() {
@@ -178,7 +196,7 @@ export default function NodeNote({ storageKey, drafts, title, onTitleChange, onC
         {storageFailed && <span role="status">Заметка сохранена только до закрытия страницы</span>}
         <div className="node-note-actions">
           {editing ? (
-            <button type="button" onClick={showPreview}>Предпросмотр <kbd>Esc</kbd></button>
+            <button type="button" onClick={showPreview}>{empty ? 'К карте' : 'Предпросмотр'} <kbd>Esc</kbd></button>
           ) : (
             <>
               <button type="button" onClick={edit}>Редактировать <kbd>Enter</kbd></button>

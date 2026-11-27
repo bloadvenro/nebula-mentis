@@ -4,10 +4,10 @@ import { BaseEdge, Handle, Panel, Position, ReactFlow, useViewport, ViewportPort
 import '@xyflow/react/dist/style.css';
 import definition from '../map.json';
 import { routeCrossLink } from './cross-link.js';
-import { addTopic, restoreMap, saveTopic } from './map-topics.js';
+import { addTopic, removeTopic, restoreMap, saveTopic, saveTopicVisibility } from './map-topics.js';
 import NodeNote, { noteStorageKey, restoreNoteTitles } from './node-note.jsx';
 import RelationshipPicker from './relationship-picker.jsx';
-import { readRelationshipEdits, saveRelationshipEdits } from './relationships.js';
+import { readRelationshipEdits, saveRelationshipEdit } from './relationships.js';
 import { navigationKey } from './navigation-keys.js';
 import {
   branchKeyAction, branchNavigation, GROUP_RADIUS, incidentCrossLinks, linkKeyAction, projectMap,
@@ -168,22 +168,26 @@ function ZoomControls({ onParent, onLinkBack }) {
 }
 
 function GalaxyMap({ initialModel }) {
-  const [model, setModel] = useState(initialModel);
+  const [map, setMap] = useState(() => ({
+    model: initialModel,
+    links: [],
+    relationshipEdits: readRelationshipEdits(initialModel.root.id),
+  }));
+  const { model, links, relationshipEdits } = map;
+  const mapHistory = useRef({ past: [], future: [] });
   const [view, setView] = useState({ id: model.root.id });
   const [linkHistory, setLinkHistory] = useState([]);
   const focusId = view.id;
   const [selectedChildId, setSelectedChildId] = useState(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState(null);
   const [keyboardLinkId, setKeyboardLinkId] = useState(null);
-  const [links, setLinks] = useState([]);
-  const [relationshipEdits, setRelationshipEdits] = useState(() => readRelationshipEdits(model.root.id));
   const [editingLink, setEditingLink] = useState(null);
   const [noteTitles, setNoteTitles] = useState(() => restoreNoteTitles(model.root.id));
   const [draft, setDraft] = useState(null);
   const [noteId, setNoteId] = useState(null);
   const [topicStorageFailed, setTopicStorageFailed] = useState(false);
   const noteDrafts = useRef(new Map());
-  const newTopicToReveal = useRef(null);
+  const topicToReveal = useRef(null);
   const flowRef = useRef(null);
   const canvasRef = useRef(null);
   const keyboardSelectedId = selectedChildId ?? focusId;
@@ -268,9 +272,9 @@ function GalaxyMap({ initialModel }) {
   }
 
   useLayoutEffect(() => {
-    const id = newTopicToReveal.current;
+    const id = topicToReveal.current;
     if (id === null) return;
-    newTopicToReveal.current = null;
+    topicToReveal.current = null;
     revealTopic(id);
   }, [graph]);
 
@@ -280,45 +284,119 @@ function GalaxyMap({ initialModel }) {
     setSelectedEdgeId(null);
   }
 
+  function applyMapEdit(edit, side) {
+    const { data, focus, child, link } = edit[side];
+    if (edit.topicId !== undefined &&
+      !saveTopicVisibility(model.root.id, edit.topicId, data.model.topics.has(edit.topicId))) {
+      setTopicStorageFailed(true);
+    }
+    if (edit.relationshipKey !== undefined) {
+      const key = edit.relationshipKey;
+      saveRelationshipEdit(model.root.id, key, data.relationshipEdits.get(key), model.links.length);
+    }
+    if (data.model !== model || data.links.length < links.length) {
+      const linkLimit = data.model.links.length + data.links.length;
+      setLinkHistory((history) => history.filter(({ id }) => data.model.topics.has(id)).map((entry) => {
+        const selectedChildId = data.model.topics.has(entry.selectedChildId) ? entry.selectedChildId : null;
+        const linkIndex = Number(entry.keyboardLinkId?.slice('semantic:'.length));
+        const keyboardLinkId = linkIndex >= linkLimit ? null : entry.keyboardLinkId;
+        return { ...entry, selectedChildId, keyboardLinkId };
+      }));
+    }
+
+    topicToReveal.current = child ?? focus;
+    canvasRef.current?.focus({ preventScroll: true });
+    setMap(data);
+    setView((current) => current.id === focus ? current : { id: focus });
+    setSelectedChildId(child);
+    setSelectedEdgeId(null);
+    setKeyboardLinkId(link);
+    setDraft(null);
+    setEditingLink(null);
+  }
+
+  function editMap(data, { focus = focusId, child = selectedChildId, link = null, topicId, relationshipKey } = {}) {
+    const edit = {
+      before: { data: map, focus: focusId, child: selectedChildId, link: keyboardLinkId },
+      after: { data, focus, child, link },
+      topicId,
+      relationshipKey,
+    };
+    mapHistory.current.past.push(edit);
+    mapHistory.current.future = [];
+    applyMapEdit(edit, 'after');
+  }
+
+  function replayMapEdit(redo) {
+    const { past, future } = mapHistory.current;
+    const edit = (redo ? future : past).pop();
+    if (!edit) return;
+    (redo ? past : future).push(edit);
+    applyMapEdit(edit, redo ? 'after' : 'before');
+  }
+
   function createTopic(parentId) {
     const { model: nextModel, topic } = addTopic(model, parentId);
     if (!saveTopic(model.root.id, parentId, topic)) setTopicStorageFailed(true);
+    editMap({ ...map, model: nextModel }, { focus: parentId, child: topic.id, topicId: topic.id });
+  }
 
-    newTopicToReveal.current = topic.id;
-    canvasRef.current?.focus({ preventScroll: true });
-    setModel(nextModel);
-    if (parentId !== focusId) setView({ id: parentId });
-    selectTopic(topic.id);
+  function deleteSelection() {
+    if (activeLink) {
+      const key = activeLink.edge.data.relationshipKey;
+      editMap({ ...map, relationshipEdits: new Map(relationshipEdits).set(key, null) }, { relationshipKey: key });
+      return;
+    }
+    if (selectedEdgeId !== null || keyboardSelectedId === model.root.id) return;
+    const nextFocus = keyboardSelectedId === focusId ? parentId : focusId;
+    const nextModel = removeTopic(model, keyboardSelectedId);
+    editMap({ ...map, model: nextModel }, { focus: nextFocus, child: null, topicId: keyboardSelectedId });
   }
 
   function chooseRelationship(value) {
     if (draft?.to !== undefined) {
-      setLinks((current) => [...current, { ...draft, relationship: value }]);
-      setDraft(null);
+      editMap({ ...map, links: [...links, { ...draft, relationship: value }] });
       return;
     }
-    const next = new Map(relationshipEdits).set(editingLink.data.relationshipKey, value);
-    setRelationshipEdits(next);
-    saveRelationshipEdits(model.root.id, next, model.links.length);
-    setEditingLink(null);
+    if (editingLink.data.relationship?.value === value) {
+      setEditingLink(null);
+      return;
+    }
+    const key = editingLink.data.relationshipKey;
+    const next = new Map(relationshipEdits).set(key, value);
+    editMap({ ...map, relationshipEdits: next }, { link: keyboardLinkId, relationshipKey: key });
   }
 
   const handleKeyDown = useEffectEvent((event) => {
     if (noteId !== null || editingLink || draft?.to !== undefined || event.defaultPrevented || event.isComposing ||
-      event.altKey || event.ctrlKey || event.metaKey) return;
+      event.altKey) return;
     const target = event.target;
     if (target instanceof HTMLElement &&
       (target.isContentEditable || target.closest('input, textarea, select, [role="textbox"]'))) return;
     const key = navigationKey(event);
     const onMap = !target?.closest?.('button:not(.topic-title), a[href]');
+    const onTopic = target === document.body || target === canvasRef.current || target?.closest?.('.topic-title');
+
+    if (event.ctrlKey || event.metaKey) {
+      const undoKey = event.code === 'KeyZ' || key.toLowerCase() === 'z';
+      const redoKey = event.code === 'KeyR' || key.toLowerCase() === 'r';
+      if (!onTopic || (!undoKey && (!redoKey || event.shiftKey))) return;
+      event.preventDefault();
+      if (!event.repeat) replayMapEdit(redoKey || event.shiftKey);
+      return;
+    }
 
     if (key === 'Tab') {
-      const onTopic = target === document.body || target === canvasRef.current || target?.closest?.('.topic-title');
       if (!onTopic || draft || activeLink) return;
       const parentId = event.shiftKey ? model.topics.get(keyboardSelectedId).ancestors.at(-1) : keyboardSelectedId;
       if (parentId === undefined) return;
       event.preventDefault();
       if (!event.repeat) createTopic(parentId);
+      return;
+    }
+    if (key === 'Delete' && onTopic && !draft && !event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat) deleteSelection();
       return;
     }
     if (event.repeat) return;
@@ -478,10 +556,12 @@ function GalaxyMap({ initialModel }) {
         </ViewportPortal>
         <Panel position="bottom-right" className="controls-legend" aria-label="Управление картой">
           {draft && <span role="status">От «{title(draft.from)}» · выберите целевой узел и нажмите пробел</span>}
-          {topicStorageFailed && <span role="status">Некоторые узлы сохранены только до закрытия страницы</span>}
+          {topicStorageFailed && <span role="status">Некоторые изменения карты сохранены только до закрытия страницы</span>}
           <span><strong>Навигация</strong> <kbd>↑↓←→</kbd> / <kbd>WASD</kbd> / <kbd>HJKL</kbd></span>
           <span><strong>Добавить дочерний узел</strong> <kbd>&lt;Tab&gt;</kbd></span>
           <span><strong>Добавить соседний узел</strong> <kbd>&lt;Shift&gt;</kbd> + <kbd>&lt;Tab&gt;</kbd></span>
+          <span><strong>Удалить узел или пунктирную связь</strong> <kbd>&lt;Del&gt;</kbd></span>
+          <span><strong>Отменить / повторить</strong> <kbd>Ctrl/Cmd+Z</kbd> / <kbd>Ctrl/Cmd+R</kbd></span>
           <span><strong>Навигация по связям</strong> <kbd>&lt;Shift&gt;</kbd> + <kbd>&lt;Навигация&gt;</kbd></span>
           <span><strong>Начать связь</strong> <kbd>&lt;Space&gt;</kbd></span>
           {selectedEdge && (

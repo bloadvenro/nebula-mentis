@@ -254,14 +254,16 @@ export function projectMap(model, focusId, extraLinks, relationshipEdits = new M
     : model.topics.get(id).ancestors.findLast((ancestor) => visible.has(ancestor));
 
   const projected = [...model.links, ...extraLinks].flatMap(({ from, to, label, relationship }, index) => {
+    const relationshipKey = JSON.stringify([index, from, to]);
+    const edit = relationshipEdits.get(relationshipKey);
+    if (edit === null || !model.topics.has(from) || !model.topics.has(to)) return [];
     const source = endpoint(from);
     const target = endpoint(to);
     if (source === target) {
       if (source !== undefined) internalLinks.set(source, (internalLinks.get(source) ?? 0) + 1);
       return [];
     }
-    const relationshipKey = JSON.stringify([index, from, to]);
-    const type = relationshipType(relationshipEdits.get(relationshipKey)) ?? relationshipType(relationship);
+    const type = relationshipType(edit) ?? relationshipType(relationship);
     return [{
       from: source ?? externalEndpoint(from, target),
       to: target ?? externalEndpoint(to, source),
